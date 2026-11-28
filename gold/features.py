@@ -71,13 +71,18 @@ def build_churn_features(
     ]
     usage_aggs.extend(
         [
+            F.countDistinct(F.when(in_7d, F.col("event_date"))).alias(
+                "active_days_7d"
+            ),
             F.countDistinct(F.when(in_30d, F.col("event_date"))).alias(
                 "active_days_30d"
             ),
             _sum_if(in_7d, "total_data_mb").alias("_data_7d"),
             _sum_if(in_7d, "total_call_min").alias("_calls_7d"),
+            _sum_if(in_7d, "sms_count").alias("_sms_7d"),
             _sum_if(in_previous_28d, "total_data_mb").alias("_data_previous_28d"),
             _sum_if(in_previous_28d, "total_call_min").alias("_calls_previous_28d"),
+            F.max("event_date").alias("_last_usage_date"),
         ]
     )
     usage_agg = usage.groupBy("customer_id").agg(*usage_aggs)
@@ -92,15 +97,59 @@ def build_churn_features(
     )
     base = base.withColumn(
         "usage_change_7d_pct",
+        F.least(
+            F.lit(300.0),
+            F.greatest(
+                F.lit(-100.0),
+                F.when(
+                    previous_weekly_average > 0,
+                    (recent_usage - previous_weekly_average)
+                    / previous_weekly_average
+                    * 100.0,
+                ).otherwise(F.lit(0.0)),
+            ),
+        ),
+    ).withColumn(
+        "days_since_last_usage",
         F.when(
-            previous_weekly_average > 0,
-            (recent_usage - previous_weekly_average) / previous_weekly_average * 100.0,
+            F.col("_last_usage_date").isNull(),
+            F.lit(999),
+        ).otherwise(F.datediff(cutoff, F.col("_last_usage_date"))),
+    ).withColumn(
+        "zero_usage_7d",
+        F.when(
+            recent_usage + F.coalesce(F.col("_sms_7d"), F.lit(0)) == 0,
+            F.lit(1),
+        ).otherwise(F.lit(0)),
+    ).withColumn(
+        "usage_ratio_7d_30d",
+        F.when(
+            (
+                F.coalesce(F.col("total_data_mb_30d"), F.lit(0))
+                + F.coalesce(F.col("total_call_min_30d"), F.lit(0))
+                + F.coalesce(F.col("sms_count_30d"), F.lit(0))
+            )
+            > 0,
+            (
+                recent_usage + F.coalesce(F.col("_sms_7d"), F.lit(0))
+            )
+            / (
+                (
+                    F.coalesce(F.col("total_data_mb_30d"), F.lit(0))
+                    + F.coalesce(F.col("total_call_min_30d"), F.lit(0))
+                    + F.coalesce(F.col("sms_count_30d"), F.lit(0))
+                )
+                / 30.0
+                * 7.0
+            ),
         ).otherwise(F.lit(0.0)),
     ).drop(
         "_data_7d",
         "_calls_7d",
+        "_sms_7d",
         "_data_previous_28d",
         "_calls_previous_28d",
+        "_last_usage_date",
     )
 
     recharge = fact_recharge.where(F.col("event_date") < cutoff)
@@ -122,6 +171,9 @@ def build_churn_features(
             F.col("_last_recharge_date").isNull(),
             F.lit(999),
         ).otherwise(F.datediff(cutoff, F.col("_last_recharge_date"))),
+    ).withColumn(
+        "never_recharged",
+        F.when(F.col("_last_recharge_date").isNull(), F.lit(1)).otherwise(F.lit(0)),
     ).drop("_last_recharge_date")
 
     package_events = fact_package_events.where(F.col("event_date") < cutoff)
@@ -257,6 +309,8 @@ def build_churn_features(
     numeric_features = [
         *(f"{measure}_{window}" for measure in USAGE_MEASURES for window in ("7d", "30d")),
         "active_days_30d",
+        "active_days_7d",
+        "usage_ratio_7d_30d",
         "recharge_count_30d",
         "recharge_amount_30d",
         "purchases_count",
@@ -284,8 +338,28 @@ def build_churn_features(
             F.coalesce(F.col("days_since_last_recharge"), F.lit(999)).cast("int"),
         )
         .withColumn(
+            "days_since_last_usage",
+            F.coalesce(F.col("days_since_last_usage"), F.lit(999)).cast("int"),
+        )
+        .withColumn(
             "days_since_last_offer",
             F.coalesce(F.col("days_since_last_offer"), F.lit(999)).cast("int"),
+        )
+        .withColumn(
+            "never_recharged",
+            F.coalesce(F.col("never_recharged"), F.lit(1)).cast("int"),
+        )
+        .withColumn(
+            "zero_usage_7d",
+            F.coalesce(F.col("zero_usage_7d"), F.lit(1)).cast("int"),
+        )
+        .withColumn(
+            "dropped_calls_ratio_30d",
+            F.coalesce(F.col("dropped_calls_30d"), F.lit(0))
+            / F.greatest(
+                F.coalesce(F.col("total_call_min_30d"), F.lit(0)),
+                F.lit(1),
+            ),
         )
     )
     for column in CATEGORICAL_FEATURES:
@@ -298,10 +372,16 @@ def build_churn_features(
         "customer_id",
         *(f"{measure}_{window}" for measure in USAGE_MEASURES for window in ("7d", "30d")),
         "usage_change_7d_pct",
+        "active_days_7d",
         "active_days_30d",
+        "days_since_last_usage",
+        "zero_usage_7d",
+        "usage_ratio_7d_30d",
         "recharge_count_30d",
         "recharge_amount_30d",
         "days_since_last_recharge",
+        "never_recharged",
+        "dropped_calls_ratio_30d",
         "purchases_count",
         "has_active_package",
         "renewals",

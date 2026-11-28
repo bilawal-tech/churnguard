@@ -85,9 +85,22 @@ def test_features_use_only_pre_cutoff_data_and_default_missing_values(spark):
     }
     assert rows["C1"]["total_data_mb_7d"] == 10.0
     assert rows["C1"]["total_data_mb_30d"] == 18.0
+    assert rows["C1"]["usage_change_7d_pct"] == 300.0
+    assert rows["C1"]["active_days_7d"] == 1
+    assert rows["C1"]["days_since_last_usage"] == 1
+    assert rows["C1"]["zero_usage_7d"] == 0
+    assert rows["C1"]["usage_ratio_7d_30d"] == pytest.approx(17 / 7)
     assert rows["C1"]["recharge_count_30d"] == 1
+    assert rows["C1"]["never_recharged"] == 0
+    assert rows["C1"]["dropped_calls_ratio_30d"] == pytest.approx(1 / 9)
     assert rows["C1"]["has_active_package"] == 1
     assert rows["C1"]["days_since_last_recharge"] == 1
     assert rows["C2"]["total_data_mb_30d"] == 0.0
+    assert rows["C2"]["active_days_7d"] == 0
+    assert rows["C2"]["days_since_last_usage"] == 999
+    assert rows["C2"]["zero_usage_7d"] == 1
+    assert rows["C2"]["usage_ratio_7d_30d"] == 0.0
+    assert rows["C2"]["never_recharged"] == 1
+    assert rows["C2"]["dropped_calls_ratio_30d"] == 0.0
     assert rows["C2"]["days_since_last_recharge"] == 999
     assert rows["C2"]["segment"] == "unknown"

@@ -13,6 +13,14 @@ FORBIDDEN_COLUMNS = {
     "valid_from",
     "valid_to",
 }
+REQUIRED_FEATURE_COLUMNS = {
+    "active_days_7d",
+    "days_since_last_usage",
+    "zero_usage_7d",
+    "usage_ratio_7d_30d",
+    "never_recharged",
+    "dropped_calls_ratio_30d",
+}
 
 
 def main() -> None:
@@ -29,6 +37,15 @@ def main() -> None:
         unique = rows == gold.select("customer_id").distinct().count()
         label_nulls = gold.where(gold["churned_60d"].isNull()).count()
         forbidden = sorted(FORBIDDEN_COLUMNS.intersection(gold.columns))
+        missing_features = sorted(REQUIRED_FEATURE_COLUMNS.difference(gold.columns))
+        usage_change_out_of_range = (
+            gold.where(
+                (gold["usage_change_7d_pct"] < -100)
+                | (gold["usage_change_7d_pct"] > 300)
+            ).count()
+            if "usage_change_7d_pct" in gold.columns
+            else -1
+        )
         class_counts = {
             row["churned_60d"]: row["count"]
             for row in gold.groupBy("churned_60d").count().collect()
@@ -41,6 +58,8 @@ def main() -> None:
             ("row count matches cutoff-active customers", rows == expected),
             ("labels are non-null", label_nulls == 0),
             ("no forbidden columns", not forbidden),
+            ("new feature columns present", not missing_features),
+            ("usage change is clipped", usage_change_out_of_range == 0),
         ]
         for name, result in checks:
             print(f"{'PASS' if result else 'FAIL'}: {name}")
@@ -49,6 +68,8 @@ def main() -> None:
         print(f"label_rate={label_rate:.6f}, class_counts={class_counts}")
         if forbidden:
             print(f"forbidden_columns={forbidden}")
+        if missing_features:
+            print(f"missing_feature_columns={missing_features}")
     except Exception as exc:
         passed = False
         print(f"FAIL: verification error: {exc}")
