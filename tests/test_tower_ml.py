@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
+
+pytest.importorskip("sklearn")
 
 from tower_ml.train import (
     make_dataset,
