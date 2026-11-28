@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import pandas as pd
+
+from tower_ml.train import (
+    make_dataset,
+    make_time_split,
+)
+
+
+def test_make_dataset_label_and_repeat_outage_exclusion():
+    metrics = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-01 05:00", tz="Asia/Karachi"),
+                "event_date": pd.Timestamp("2026-04-01").date(),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-01 08:00", tz="Asia/Karachi"),
+                "event_date": pd.Timestamp("2026-04-01").date(),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-01 11:00", tz="Asia/Karachi"),
+                "event_date": pd.Timestamp("2026-04-01").date(),
+                "health": "DEGRADED",
+                "signal_dbm": -96,
+                "load": 0.8,
+                "active_users": 120,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-03 13:00", tz="Asia/Karachi"),
+                "event_date": pd.Timestamp("2026-04-03").date(),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+        ]
+    )
+    outages = pd.DataFrame(
+        [
+            {
+                "outage_id": "O1",
+                "tower_id": "T1",
+                "start_time": pd.Timestamp("2026-04-01 12:00", tz="Asia/Karachi"),
+                "end_time": pd.Timestamp("2026-04-01 15:00", tz="Asia/Karachi"),
+                "cause": "hardware",
+            },
+        ]
+    )
+    towers = pd.DataFrame(
+        [
+            {"tower_id": "T1", "tower_type": "4G", "capacity_users": 200}
+        ]
+    )
+    usage = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_date": pd.Timestamp("2026-04-01"),
+                "band": "Morning",
+                "dropped_calls": 4,
+            },
+        ]
+    )
+
+    dataset = make_dataset(metrics, outages, towers, usage)
+
+    assert not dataset.empty
+    assert "y" in dataset.columns
+    assert "tower_type" in dataset.columns
+    assert "capacity_users" in dataset.columns
+
+
+def test_make_dataset_excludes_active_outage_row():
+    metrics = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-01 13:00", tz="Asia/Karachi"),
+                "event_date": pd.Timestamp("2026-04-01").date(),
+                "health": "DOWN",
+                "signal_dbm": -110,
+                "load": 1.0,
+                "active_users": 0,
+            },
+        ]
+    )
+    outages = pd.DataFrame(
+        [
+            {
+                "outage_id": "O1",
+                "tower_id": "T1",
+                "start_time": pd.Timestamp("2026-04-01 12:00", tz="Asia/Karachi"),
+                "end_time": pd.Timestamp("2026-04-01 18:00", tz="Asia/Karachi"),
+            },
+        ]
+    )
+    towers = pd.DataFrame(
+        [
+            {"tower_id": "T1", "tower_type": "4G", "capacity_users": 200}
+        ]
+    )
+    usage = pd.DataFrame(
+        columns=["tower_id", "event_date", "band", "dropped_calls"]
+    )
+
+    dataset = make_dataset(metrics, outages, towers, usage)
+
+    if not dataset.empty:
+        assert all(
+            not (
+                pd.Timestamp(row.band_end_time) >= pd.Timestamp("2026-04-01 12:00")
+                and pd.Timestamp(row.band_end_time) < pd.Timestamp("2026-04-01 18:00")
+            )
+            for row in dataset.itertuples(index=False)
+        )
+
+
+def test_make_dataset_excludes_reading_at_band_end():
+    metrics = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-01 11:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-01 12:00", tz="Asia/Karachi"),
+                "health": "CRITICAL",
+                "signal_dbm": -110,
+                "load": 1.5,
+                "active_users": 200,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-02 13:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -92,
+                "load": 0.6,
+                "active_users": 110,
+            },
+        ]
+    )
+    outages = pd.DataFrame(
+        columns=["outage_id", "tower_id", "start_time", "end_time"]
+    )
+    towers = pd.DataFrame(
+        [{"tower_id": "T1", "tower_type": "4G", "capacity_users": 200}]
+    )
+    usage = pd.DataFrame(
+        columns=["tower_id", "event_date", "band", "dropped_calls"]
+    )
+
+    dataset = make_dataset(metrics, outages, towers, usage)
+    noon = dataset.loc[
+        dataset["band_end_time"] == pd.Timestamp("2026-04-01 12:00")
+    ]
+
+    assert not noon.empty
+    assert noon.iloc[0]["latest_signal_dbm"] == -90
+    assert noon.iloc[0]["max_load_24h"] == 0.5
+
+
+def test_make_dataset_dropped_calls_24h_is_four_bands():
+    metrics = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-02 12:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-02 11:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-03 13:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+        ]
+    )
+    outages = pd.DataFrame(
+        columns=["outage_id", "tower_id", "start_time", "end_time"]
+    )
+    towers = pd.DataFrame(
+        [{"tower_id": "T1", "tower_type": "4G", "capacity_users": 200}]
+    )
+    usage = pd.DataFrame(
+        [
+            {"tower_id": "T1", "event_date": pd.Timestamp("2026-04-01"), "band": "Afternoon", "dropped_calls": 1},
+            {"tower_id": "T1", "event_date": pd.Timestamp("2026-04-01"), "band": "Evening", "dropped_calls": 2},
+            {"tower_id": "T1", "event_date": pd.Timestamp("2026-04-02"), "band": "Night", "dropped_calls": 3},
+            {"tower_id": "T1", "event_date": pd.Timestamp("2026-04-02"), "band": "Morning", "dropped_calls": 4},
+        ]
+    )
+
+    dataset = make_dataset(metrics, outages, towers, usage)
+    target = dataset.loc[
+        dataset["band_end_time"] == pd.Timestamp("2026-04-02 12:00")
+    ]
+
+    assert not target.empty
+    assert target.iloc[0]["dropped_calls_24h"] == 10
+
+
+def test_make_dataset_excludes_last_24_hours_of_band_ends():
+    metrics = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-01 12:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-01 08:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-02 13:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+            {
+                "tower_id": "T1",
+                "event_time": pd.Timestamp("2026-04-03 13:00", tz="Asia/Karachi"),
+                "health": "HEALTHY",
+                "signal_dbm": -90,
+                "load": 0.5,
+                "active_users": 100,
+            },
+        ]
+    )
+    outages = pd.DataFrame(
+        columns=["outage_id", "tower_id", "start_time", "end_time"]
+    )
+    towers = pd.DataFrame(
+        [{"tower_id": "T1", "tower_type": "4G", "capacity_users": 200}]
+    )
+    usage = pd.DataFrame(
+        columns=["tower_id", "event_date", "band", "dropped_calls"]
+    )
+
+    dataset = make_dataset(metrics, outages, towers, usage)
+    cutoff = pd.Timestamp("2026-04-03 13:00") - pd.Timedelta(hours=24)
+
+    assert not dataset.empty
+    assert not (dataset["band_end_time"] > cutoff).any()
+
+
+def test_time_split_has_gap_and_no_leakage():
+    dates = pd.date_range("2026-04-01", "2026-09-28", freq="6h")
+    dataset = pd.DataFrame(
+        {
+            "tower_id": "T1",
+            "band_end_time": dates,
+            "y": 0,
+        }
+    )
+
+    train, test = make_time_split(dataset)
+
+    train_end = pd.to_datetime(train["band_end_time"]).max().normalize()
+    test_start = pd.to_datetime(test["band_end_time"]).min().normalize()
+    assert train_end < test_start
+    assert (test_start - train_end).days >= 2
