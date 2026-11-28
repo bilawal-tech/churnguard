@@ -26,7 +26,7 @@ def main() -> None:
     )
     outages = pd.read_parquet(
         SILVER_DIR / "outages",
-        columns=["outage_id", "tower_id", "start_time", "end_time"],
+        columns=["outage_id", "tower_id", "start_time", "end_time", "cause"],
     )
     towers = pd.read_parquet(
         SILVER_DIR / "dim_tower",

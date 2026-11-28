@@ -18,6 +18,10 @@ LOW_WINDOW_DAYS = 7
 OUTAGE_PRECISION_WINDOW_HOURS = 48
 EVALUATION_PERIOD_DAYS = 1
 SECONDS_PER_HOUR = 3600.0
+ALERT_RECALL_PRIOR_HOURS = 24
+ALERT_EPISODE_GAP_DAYS = 1
+WARNING_REPEAT_REASONS = ("active_outage", "health_down")
+HIGH_WARNING_REASON = "signal_below_critical_threshold"
 
 DEGRADED_HEALTH = ("DEGRADED", "CRITICAL")
 SEVERITY_RANK = {"HIGH": 3, "MEDIUM": 2, "LOW": 1}
@@ -71,6 +75,11 @@ def _prepare_outages(outages: pd.DataFrame) -> pd.DataFrame:
     prepared = outages.copy()
     prepared["start_time"] = to_pkt(prepared["start_time"])
     prepared["end_time"] = to_pkt(prepared["end_time"])
+    prepared["cause"] = (
+        prepared["cause"].fillna("unknown").astype(str)
+        if "cause" in prepared.columns
+        else "unknown"
+    )
     return prepared
 
 
@@ -312,28 +321,90 @@ def evaluate_backtest(
     outage_rows = _prepare_outages(outages)
     valid_outages = outage_rows.dropna(subset=["start_time", "tower_id"]).copy()
     alert_rows = history.copy()
+    if not alert_rows.empty and "reason" not in alert_rows.columns:
+        alert_rows["reason"] = ""
     if not alert_rows.empty:
         alert_rows["alert_time"] = (
             pd.to_datetime(alert_rows["event_date"]).dt.normalize()
             + pd.Timedelta(days=EVALUATION_PERIOD_DAYS)
         )
+        alert_rows["reason"] = (
+            alert_rows["reason"]
+            .fillna("")
+            .apply(lambda value: str(value).strip())
+        )
     else:
         alert_rows["alert_time"] = pd.Series(dtype="datetime64[ns]")
 
+    def reason_set(value: Any) -> set[str]:
+        if pd.isna(value) or not str(value).strip():
+            return set()
+        return {item.strip() for item in str(value).split(";") if item.strip()}
+
+    def is_repeat_alert(row: Any) -> bool:
+        reasons = reason_set(row.reason)
+        return bool(reasons.intersection(WARNING_REPEAT_REASONS))
+
+    def is_warning_alert(row: Any) -> bool:
+        return row.severity in ("MEDIUM", "HIGH") and not is_repeat_alert(row)
+
     outage_checks = []
+    warning_recall_hits = 0
+    repeat_outage_alerts_excluded = 0
+    medium_recall_hits = 0
+    high_recall_hits = 0
+    lead_hours: list[float] = []
+    warning_caught_outage_ids: set[Any] = set()
     for outage in valid_outages.itertuples(index=False):
         matching = alert_rows.loc[
             (alert_rows["tower_id"] == outage.tower_id)
             & alert_rows["severity"].isin(["MEDIUM", "HIGH"])
-            & (alert_rows["alert_time"] >= outage.start_time - pd.Timedelta(hours=24))
+            & (
+                alert_rows["alert_time"]
+                >= outage.start_time
+                - pd.Timedelta(hours=ALERT_RECALL_PRIOR_HOURS)
+            )
             & (alert_rows["alert_time"] < outage.start_time)
         ]
+        repeat_matches = matching.apply(
+            lambda row: is_repeat_alert(row),
+            axis=1,
+        )
+        repeat_outage_alerts_excluded += int(repeat_matches.sum())
+        warning_matches = matching.loc[
+            ~matching.apply(lambda row: is_repeat_alert(row), axis=1)
+        ]
+        warning_hit = not warning_matches.empty
+        warning_recall_hits += int(warning_hit)
+        if warning_hit:
+            warning_caught_outage_ids.add(outage.outage_id)
+
+        medium_matches = warning_matches.loc[
+            warning_matches["severity"] == "MEDIUM"
+        ]
+        medium_recall_hits += int(not medium_matches.empty)
+
+        high_matches = warning_matches.loc[
+            (warning_matches["severity"] == "HIGH")
+            & warning_matches["reason"].apply(
+                lambda reason: HIGH_WARNING_REASON in reason_set(reason)
+            )
+        ]
+        high_recall_hits += int(not high_matches.empty)
+
+        if warning_hit:
+            lead_hours.append(
+                (outage.start_time - warning_matches["alert_time"].min())
+                / pd.Timedelta(hours=1)
+            )
+
         outage_checks.append(
             {
                 "outage_id": outage.outage_id,
                 "tower_id": outage.tower_id,
                 "start_time": str(outage.start_time),
                 "alert_in_prior_24h": not matching.empty,
+                "cause": outage.cause,
                 "matching_alert_dates": [
                     str(value)
                     for value in matching["event_date"].tolist()
@@ -357,12 +428,162 @@ def evaluate_backtest(
     total_outages = len(outage_checks)
     total_alerts = len(alert_rows)
     matched_outages = sum(item["alert_in_prior_24h"] for item in outage_checks)
+    total_outages = len(outage_checks)
     severity_counts = {
         severity: int((history["severity"] == severity).sum())
         if not history.empty
         else 0
         for severity in ("HIGH", "MEDIUM", "LOW")
     }
+
+    recall_by_cause: dict[str, dict[str, Any]] = {}
+    missed_outages = []
+    if valid_outages.empty:
+        recall_by_cause = {}
+    else:
+        caught_by_id = warning_caught_outage_ids
+        for cause, cause_rows in valid_outages.groupby("cause", dropna=False):
+            cause_name = "unknown" if pd.isna(cause) else str(cause)
+            cause_outages = list(cause_rows.itertuples(index=False))
+            caught = sum(row.outage_id in caught_by_id for row in cause_outages)
+            missed = [
+                str(row.outage_id)
+                for row in cause_outages
+                if row.outage_id not in caught_by_id
+            ]
+            missed_outages.extend(missed)
+            recall_by_cause[cause_name] = {
+                "outages": len(cause_outages),
+                "caught": int(caught),
+                "recall": float(caught / len(cause_outages)) if cause_outages else 0.0,
+            }
+
+    alert_dates = (
+        pd.to_datetime(alert_rows["event_date"]).dt.normalize()
+        if not alert_rows.empty
+        else pd.Series(dtype="datetime64[ns]")
+    )
+    episode_alerts = alert_rows.loc[
+        alert_rows["severity"].isin(["MEDIUM", "HIGH"])
+    ].copy()
+    episode_alerts["episode_date"] = pd.to_datetime(
+        episode_alerts["event_date"]
+    ).dt.normalize()
+    episodes: list[list[pd.Timestamp]] = []
+    if not episode_alerts.empty:
+        for _, tower_alerts in episode_alerts.groupby("tower_id", sort=True):
+            tower_dates = sorted(set(tower_alerts["episode_date"].tolist()))
+            if not tower_dates:
+                continue
+            current_episode = [tower_dates[0]]
+            for event_date in tower_dates[1:]:
+                if (
+                    event_date - current_episode[-1]
+                    <= pd.Timedelta(days=ALERT_EPISODE_GAP_DAYS)
+                ):
+                    current_episode.append(event_date)
+                else:
+                    episodes.append(current_episode)
+                    current_episode = [event_date]
+            episodes.append(current_episode)
+
+    episode_precision_hits = 0
+    episode_tower_dates: dict[int, tuple[Any, pd.Timestamp, pd.Timestamp]] = {}
+    episode_index = 0
+    for _, tower_alerts in episode_alerts.groupby("tower_id", sort=True):
+        tower_dates = sorted(set(tower_alerts["episode_date"].tolist()))
+        tower_id = tower_alerts["tower_id"].iloc[0]
+        current = []
+        for event_date in tower_dates:
+            if not current or (
+                event_date - current[-1]
+                <= pd.Timedelta(days=ALERT_EPISODE_GAP_DAYS)
+            ):
+                current.append(event_date)
+            else:
+                episode_tower_dates[episode_index] = (
+                    tower_id,
+                    current[0],
+                    current[-1],
+                )
+                episode_index += 1
+                current = [event_date]
+        if current:
+            episode_tower_dates[episode_index] = (
+                tower_id,
+                current[0],
+                current[-1],
+            )
+            episode_index += 1
+
+    for tower_id, first_date, last_date in episode_tower_dates.values():
+        episode_start = pd.Timestamp(first_date).normalize()
+        episode_start = episode_start + pd.Timedelta(days=EVALUATION_PERIOD_DAYS)
+        episode_end = pd.Timestamp(last_date).normalize()
+        episode_end = (
+            episode_end
+            + pd.Timedelta(days=EVALUATION_PERIOD_DAYS)
+            + pd.Timedelta(hours=OUTAGE_PRECISION_WINDOW_HOURS)
+        )
+        episode_has_outage = valid_outages.loc[
+            (valid_outages["tower_id"] == tower_id)
+            & (valid_outages["start_time"] >= episode_start)
+            & (valid_outages["start_time"] <= episode_end)
+        ]
+        episode_precision_hits += int(not episode_has_outage.empty)
+
+    episode_count = len(episode_tower_dates)
+    episode_precision = (
+        float(episode_precision_hits / episode_count)
+        if episode_count
+        else 0.0
+    )
+
+    base_windows = []
+    tower_ids = set(alert_rows["tower_id"].dropna().tolist())
+    tower_ids.update(valid_outages["tower_id"].dropna().tolist())
+    window_dates = []
+    date_sources = []
+    if not alert_rows.empty:
+        date_sources.extend(alert_rows["event_date"].tolist())
+    if not valid_outages.empty:
+        date_sources.extend(
+            valid_outages["start_time"].dt.normalize().tolist()
+        )
+    if date_sources:
+        date_sources = [pd.Timestamp(value).normalize() for value in date_sources]
+        min_date = min(date_sources)
+        max_date = max(date_sources)
+        for tower_id in tower_ids:
+            for window_date in pd.date_range(min_date, max_date, freq="D"):
+                base_windows.append((tower_id, pd.Timestamp(window_date).normalize()))
+    base_windows_hit = sum(
+        not valid_outages.loc[
+            (valid_outages["tower_id"] == tower_id)
+            & (
+                valid_outages["start_time"]
+                >= window_date + pd.Timedelta(days=EVALUATION_PERIOD_DAYS)
+            )
+            & (
+                valid_outages["start_time"]
+                <= window_date
+                + pd.Timedelta(days=EVALUATION_PERIOD_DAYS)
+                + pd.Timedelta(hours=OUTAGE_PRECISION_WINDOW_HOURS)
+            )
+        ].empty
+        for tower_id, window_date in base_windows
+    )
+    base_rate = (
+        float(base_windows_hit / len(base_windows))
+        if base_windows
+        else 0.0
+    )
+    precision_lift = (
+        float(episode_precision / base_rate)
+        if base_rate > 0
+        else 0.0
+    )
+
     return {
         "backtest": {
             "outage_count": total_outages,
@@ -372,6 +593,31 @@ def evaluate_backtest(
             "alerts_followed_by_outage_within_48h": int(future_outage_alerts),
             "precision": float(future_outage_alerts / total_alerts) if total_alerts else 0.0,
             "outages": outage_checks,
+            "recall_warning_only": float(
+                warning_recall_hits / total_outages
+            ) if total_outages else 0.0,
+            "repeat_outage_alerts_excluded": int(repeat_outage_alerts_excluded),
+            "lead_median_hours": float(
+                pd.Series(lead_hours).median()
+            ) if lead_hours else 0.0,
+            "lead_mean_hours": float(
+                sum(lead_hours) / len(lead_hours)
+            ) if lead_hours else 0.0,
+            "lead_share_ge_6h": float(
+                sum(hours >= 6.0 for hours in lead_hours) / len(lead_hours)
+            ) if lead_hours else 0.0,
+            "recall_medium_only": float(
+                medium_recall_hits / total_outages
+            ) if total_outages else 0.0,
+            "recall_high_only": float(
+                high_recall_hits / total_outages
+            ) if total_outages else 0.0,
+            "recall_by_cause": recall_by_cause,
+            "missed_outages_count": len(missed_outages),
+            "episode_count": episode_count,
+            "episode_precision": episode_precision,
+            "base_rate_48h": base_rate,
+            "precision_lift": precision_lift,
         },
         "severity_counts": severity_counts,
     }

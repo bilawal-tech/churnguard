@@ -168,3 +168,101 @@ def test_backtest_recall_precision_and_severity_counts():
     assert result["backtest"]["recall"] == 1.0
     assert result["backtest"]["precision"] == 0.5
     assert result["severity_counts"] == {"HIGH": 0, "MEDIUM": 1, "LOW": 1}
+
+
+def test_backtest_warning_recall_lead_time_and_cause():
+    history = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_date": pd.Timestamp("2026-04-01").date(),
+                "severity": "MEDIUM",
+                "reason": "degraded_6h_in_24h",
+            },
+            {
+                "tower_id": "T1",
+                "event_date": pd.Timestamp("2026-04-01").date(),
+                "severity": "HIGH",
+                "reason": "active_outage",
+            },
+        ]
+    )
+    outages = pd.DataFrame(
+        [
+            ("O1", "T1", _ts("2026-04-02", 12), _ts("2026-04-02", 14), "power_cut"),
+        ],
+        columns=["outage_id", "tower_id", "start_time", "end_time", "cause"],
+    )
+
+    backtest = evaluate_backtest(history, outages)["backtest"]
+
+    assert backtest["recall"] == 1.0
+    assert backtest["recall_warning_only"] == 1.0
+    assert backtest["repeat_outage_alerts_excluded"] == 1
+    assert backtest["lead_median_hours"] == 12.0
+    assert backtest["lead_mean_hours"] == 12.0
+    assert backtest["lead_share_ge_6h"] == 1.0
+    assert backtest["recall_medium_only"] == 1.0
+    assert backtest["recall_by_cause"]["power_cut"] == {
+        "outages": 1,
+        "caught": 1,
+        "recall": 1.0,
+    }
+    assert backtest["missed_outages_count"] == 0
+
+
+def test_backtest_episode_merge_and_precision():
+    history = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_date": pd.Timestamp("2026-04-01").date(),
+                "severity": "MEDIUM",
+                "reason": "degraded_6h_in_24h",
+            },
+            {
+                "tower_id": "T1",
+                "event_date": pd.Timestamp("2026-04-02").date(),
+                "severity": "MEDIUM",
+                "reason": "load_above_1_for_3h",
+            },
+        ]
+    )
+    outages = pd.DataFrame(
+        [
+            ("O1", "T1", _ts("2026-04-03", 12), _ts("2026-04-03", 14), "hardware"),
+        ],
+        columns=["outage_id", "tower_id", "start_time", "end_time", "cause"],
+    )
+
+    backtest = evaluate_backtest(history, outages)["backtest"]
+
+    assert backtest["episode_count"] == 1
+    assert backtest["episode_precision"] == 1.0
+    assert backtest["precision"] == 1.0
+
+
+def test_backtest_episode_split_when_gap_exceeds_one_day():
+    history = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_date": pd.Timestamp("2026-04-01").date(),
+                "severity": "MEDIUM",
+                "reason": "degraded_6h_in_24h",
+            },
+            {
+                "tower_id": "T1",
+                "event_date": pd.Timestamp("2026-04-03").date(),
+                "severity": "MEDIUM",
+                "reason": "degraded_6h_in_24h",
+            },
+        ]
+    )
+    outages = pd.DataFrame(
+        [],
+        columns=["outage_id", "tower_id", "start_time", "end_time", "cause"],
+    )
+
+    backtest = evaluate_backtest(history, outages)["backtest"]
+    assert backtest["episode_count"] == 2
