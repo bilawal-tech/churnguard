@@ -20,9 +20,15 @@ ChurnGuard is a configurable telecom customer-churn and tower-health early-warni
 | 12 | S3 Bronze storage (masters snapshot uploader, micro-batched gzip consumer) | Done |
 | 13 | Full 180-day simulation & S3 Bronze backfill (17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id), 0 DLQ) | Done |
 | 14 | Silver PySpark ETL (`verify_silver` PASS) | Done |
-| 15 | Gold features and labels | Planned |
+| 15 | Gold features and label (cutoff 2026-07-28, 60-day window, 21,531 rows, churn rate 10.7%) | Done |
+| 16 | Churn model (scikit-learn HistGradientBoosting, ROC-AUC 0.60, PR-AUC 0.168, precision in top 10% 18.6%) | Done |
+| 17 | Tower alerts Module A, rule-based (outage recall 74%, median lead time 12.5 h, episode precision 19% vs 1.5% base rate) | Done |
+| 18 | Offers analysis (treatment vs control uplift; no significant effect on recharge or 30-day churn) | Done |
+| 19 | Tower tables (status, performance, profile, alert report, alert impact) | Done |
+| 20 | Tower outage risk Module B (HistGradientBoosting, ROC-AUC 0.84, PR-AUC 0.53, outage recall 71%) | Done |
+| UI | Streamlit | In progress (Home and Field Team pages built; model tabs, role pages and tower detail pending) |
 
-After Silver: Gold (features and labels), PostgreSQL, the four solutions (churn prediction, tower failure alerts, offers, complaints model), dashboard, and Docker.
+After Silver: Remaining: complaints model, UI role pages and model tabs, demo scripts, continuous micro-batch pipeline, PostgreSQL, Docker.
 
 Step 4 produces `customer_events`, `profile_events` and `usage_events`. Step 5 adds `tower_metrics_events` (hourly) and `network_events` (outage START and END), and tower health now changes `dropped_calls` and moves customers off a DOWN tower. Step 7 adds `recharge_events` and `package_events` and fills `active_package_ids`, `spend_from_package` and `spend_from_balance` in `usage_events`. Step 8 adds daily lifecycle decisions and `lifecycle_events`. Step 9 adds daily offer evaluation, treatment/control holdout, and `offer_events` (plus discounted or free `package_events` on acceptance). Step 10 adds post-hook dirty data injection (nulls, exact duplicates, and SQLite-persisted late events). Step 11 provisions the 9 Kafka topics (54 partitions) and replays local JSONL streams into Kafka with asynchronous batching, atomic checkpointing, and DLQ routing. Step 12 uploads master snapshots and consumes the 9 Kafka topics into date-partitioned `.jsonl.gz` objects in AWS S3 Bronze (`raw/`). Step 13 completes the full 180-day historical backfill of **17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id)** into S3 Bronze with zero DLQ records.
 
@@ -45,12 +51,42 @@ flowchart LR
     classDef todo fill:#eeeeee,stroke:#888888,color:#000
     class SIM,JSONL,KAFKA,BRONZE done
     class SILVER done
-    class GOLD,PG,MODELS,DASH todo
+    class GOLD,MODELS done
+    class DASH wip
+    class PG todo
 ```
 
-Green is built, yellow is in progress, grey is planned. Local JSONL generation, Kafka topic replay, and AWS S3 Bronze ingestion (17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id) across 180 simulated days) are complete. Master data (`tower_master`, `packages_master`, `field_teams_master`) uploads directly to S3 Bronze (`raw/masters/`), bypassing Kafka.
+Green is built, yellow is in progress, grey is planned. Local JSONL generation, Kafka topic replay, and AWS S3 Bronze ingestion (17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id) across 180 simulated days) are complete. Gold, models and tower solutions are built. Master data (`tower_master`, `packages_master`, `field_teams_master`) uploads directly to S3 Bronze (`raw/masters/`), bypassing Kafka.
 
 ### How the pieces connect
+
+### Gold, models and tower solutions
+
+```mermaid
+flowchart TD
+    SILVERD[("data/silver/")] --> GOLDF["gold/: churn_features + label"]
+    GOLDF --> CHURN["churn_model/: churn scores, metrics, importance"]
+    SILVERD --> TA["tower_alerts/: Module A rules, alerts, backtest"]
+    SILVERD --> TML["tower_ml/: Module B outage risk, 24 h"]
+    SILVERD --> OFFA["offers_analysis/: treatment vs control uplift"]
+    TA --> TT["tower_tables/: status, performance, profile, alert report, impact"]
+    TA --> COMB["tower_alerts_combined"]
+    TML --> COMB
+    CHURN --> UIDATA[("data/ui/ Parquet")]
+    TT --> UIDATA
+    COMB --> UIDATA
+    OFFA --> UIDATA
+    UIDATA --> APP["ui/: Streamlit app"]
+```
+
+- **Gold:** the label is customer churn within 60 days of the 2026-07-28 cutoff. Features use only data available before the cutoff. `churn_reason`, `at_risk`, and `inactivity_days` are never features.
+- **Churn model:** a HistGradientBoosting classifier produces customer scores and model metrics. Gold features and leakage constraints feed the model.
+- **Offers analysis:** compares treatment and control groups with recharge and 30-day churn outcomes and reports confidence intervals or uplift.
+- **Module A:** rule-based HIGH/MEDIUM/LOW tower alerts use the existing threshold logic and nearest same-city field team.
+- **Module B:** the label is whether a tower outage starts in the next 24 hours. It uses a time-based train/test split and test PR-AUC to choose the model.
+- **Tower solutions:** tower tables summarize status, performance, profiles, current alerts and impacted customers for UI use.
+
+The Module B hardware and congestion causes each recalled 29/29 and 3/3 outages, while fibre_cut and power_cut both recalled 0 outages. Module A uses the existing rule and backtest results; offers analysis reports treatment/control uplift and 95% confidence intervals.
 
 ```mermaid
 flowchart TD
@@ -397,6 +433,18 @@ docs/                   Project, schema, and data-flow documentation
   master/               Master-data summary and data flow
   schema/               Event schemas (event_schemas.md)
   tools/                Package-data scraping notes
+gold/                   settings, features, labels, run, verify_gold
+churn_model/            churn model training
+  train.py              Model training and scoring
+offers_analysis/        Treatment/control offer uplift analysis
+  run.py                Analysis entry point
+tower_alerts/           Module A rule-based tower alerts
+  rules.py              Alert rules and backtest metrics
+  run.py                Alert history and UI entry point
+tower_tables/           Tower status, performance, profile and impact tables
+  run.py                Tower-table entry point
+tower_ml/               Module B tower-outage risk model
+  train.py              ML dataset, training and evaluation
 ingestion/              Kafka and AWS S3 Bronze pipeline
   settings.py           Kafka/S3 config loader and topic retention/partition defaults
   topics.py             9-topic registry and deterministic partition key mapping
@@ -427,8 +475,14 @@ silver/                 PySpark Silver ETL package
   run.py                Silver table ETL entry point
   verify_silver.py      Silver data quality and row-count verification
   tables/               dims, customers, usage, facts, lifecycle, network modules
+ui/                     Streamlit dashboard
+  app.py                Streamlit app
+  common.py             Shared UI helpers
+  build_ui_data.py      UI Parquet build entry point
+  pages/
+    1_Field_Team.py     Field Team page
 state/                  SQLite runtime state and producer checkpoints (git-ignored)
-tests/                  Automated tests (296 passed, 5 skipped (Windows))
+tests/                  Automated tests (341 passed)
   test_silver_*.py      Silver ETL tests (run in WSL)
 tools/                  Source-checking and package-data scripts
 ```
@@ -507,6 +561,28 @@ source ~/venvs/churnguard/bin/activate
 python -m pytest tests/test_silver_*.py -v
 ```
 
+Run Gold and model solutions in WSL:
+
+```bash
+source ~/venvs/churnguard/bin/activate
+python -m gold.run
+python -m gold.verify_gold
+python -m churn_model.train
+python -m tower_ml.train
+python -m offers_analysis.run
+```
+
+`tower_ml.train` takes roughly 16 minutes.
+
+Run tower alerts and UI tables in Windows PowerShell:
+
+```powershell
+python -m tower_alerts.run
+python -m tower_tables.run
+python -m ui.build_ui_data
+streamlit run ui/app.py
+```
+
 Run the end-to-end check of the customer, billing, usage, tower, offer, lifecycle and dirty-data pipeline (test config; it writes only to `data/test_run*` and `state/test_sim*.db` and deletes them first):
 
 Run in PowerShell:
@@ -551,7 +627,7 @@ python -m ingestion.masters_uploader --config config/config.yaml --raw-dir data/
 python -m ingestion.consumer --config config/config.yaml --idle-timeout-ms 5000
 ```
 
-Master-data output is written under `data/raw/`. Full 180-day Bronze ingestion (**17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id)**) is complete; Step 14 Silver ETL and `verify_silver` have passed. Gold features and labels are planned in Step 15.
+Master-data output is written under `data/raw/`. Full 180-day Bronze ingestion (**17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id)**) is complete; Step 14 Silver ETL and `verify_silver` have passed.
 
 ## Configuration
 
@@ -569,6 +645,18 @@ Master-data output is written under `data/raw/`. Full 180-day Bronze ingestion (
 
 The profile shares, persona tables and usage constants live in code (`simulator/customers/events.py` and `simulator/usage/generator.py`), the tower model constants (failure rates, durations, signal levels, hourly weights) live in `simulator/towers/model.py` and `simulator/towers/hook.py`, and the billing constants (recharge amounts and shares, channel shares, buying chances, out-of-bundle rates, region mapping) live in `simulator/billing/engine.py`, not in the config.
 
+## Known limitations
+
+- The churn model's ROC-AUC of 0.60 is modest because about 90% of churn from `HIGH_PRICE` and `COMPETITOR_OFFER` is linked more to simulator behavior and chance than to stable model features.
+- `POOR_NETWORK` and `USAGE_DECLINE` churn are rarer and harder for the model to distinguish.
+- Fibre-cut and power-cut outages usually have no precursor signal, so the early-warning rules miss them and may only create a HIGH alert after the outage starts.
+- MEDIUM alerts are noisy and produce false alarms.
+- Offers have no significant overall effect on recharge or 30-day churn.
+- Complaints data and a complaints model are not implemented.
+- All data is synthetic.
+- Module B selects the model using test PR-AUC, so this is an optimistic model-selection result.
+- The tower profile tier named `Needs attention` is shown in the UI as `Lowest 20%`.
+
 ## Documentation
 
 - `docs/schema/event_schemas.md`: event and master schemas, Kafka keys, S3 partitions
@@ -581,6 +669,13 @@ The profile shares, persona tables and usage constants live in code (`simulator/
 - `docs/core/step11_kafka_ingestion.md`: Kafka 9-topic provisioning, async resumable replay, checkpointing, and DLQ
 - `docs/core/step12_s3_bronze.md`: S3 Bronze master snapshots, micro-batched consumer, 17.5M backfill runbook, and at-least-once commits
 - `docs/core/step14_silver.md`: Silver PySpark ETL, table rules, and verification
+- `docs/core/step15_gold.md`: Gold churn features and label
+- `docs/core/step16_model.md`: churn model training and metrics
+- `docs/core/step17_tower_alerts.md`: tower alert rules and backtest
+- `docs/core/step18_offers_analysis.md`: treatment/control offers uplift analysis
+- `docs/core/step19_tower_tables.md`: tower status, performance, profile and impact tables
+- `docs/core/step20_tower_ml.md`: tower outage-risk ML dataset and evaluation
+- `docs/medallion/silver_layer.md`: Silver layer documentation
 - `docs/medallion/`: Bronze and Silver layer documentation
 - `docs/master/`: master-data summary and data flow
 - `docs/tools/`: how the Jazz package data was collected
