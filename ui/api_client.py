@@ -7,7 +7,8 @@ import streamlit as st
 
 from ui.settings import API_BASE_URL
 
-TIMEOUT_SECONDS = 10.0
+CONNECT_TIMEOUT = 3.0
+READ_TIMEOUT = 10.0
 
 
 class APIError(Exception):
@@ -18,6 +19,15 @@ class APIError(Exception):
         self.status_code = status_code
 
 
+@st.cache_resource
+def _client() -> httpx.Client:
+    """Ek hi connection dobara istemal hota hai (har call par nayi nahi banti)."""
+    return httpx.Client(
+        base_url=API_BASE_URL,
+        timeout=httpx.Timeout(READ_TIMEOUT, connect=CONNECT_TIMEOUT),
+    )
+
+
 def _session_token() -> str:
     token = st.session_state.get("token")
     if not token:
@@ -26,7 +36,7 @@ def _session_token() -> str:
 
 
 def _clear_session() -> None:
-    for key in ("token", "team_id", "role", "name"):
+    for key in ("token", "team_id", "role", "name", "verified_at"):
         st.session_state[key] = None
 
 
@@ -58,11 +68,15 @@ def _request(
 ) -> Any:
     headers = {"Authorization": f"Bearer {_session_token()}"} if authenticated else {}
     try:
-        with httpx.Client(base_url=API_BASE_URL, timeout=TIMEOUT_SECONDS) as client:
-            response = client.request(method, path, json=payload, headers=headers)
+        response = _client().request(method, path, json=payload, headers=headers)
+    except httpx.ConnectError as exc:
+        raise APIError(
+            f"Cannot reach the ChurnGuard backend at {API_BASE_URL}. "
+            "Start it with: uvicorn backend.main:app --reload"
+        ) from exc
     except httpx.RequestError as exc:
         raise APIError(
-            f"Could not connect to the ChurnGuard API at {API_BASE_URL}."
+            f"The ChurnGuard API at {API_BASE_URL} did not answer in time."
         ) from exc
 
     if response.status_code == 401 and authenticated:
