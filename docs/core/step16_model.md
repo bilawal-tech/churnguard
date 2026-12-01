@@ -4,6 +4,10 @@ Run in WSL after Gold:
 
     python -m churn_model.train
 
+Gold now contains five cutoff cohorts. Training selects the latest
+`cutoff_date` (2026-07-28), drops that partition column, and retains one row
+per customer, preserving the existing 21,531-row training input.
+
 The training set uses a stratified 80/20 split with random state 42. Logistic
 regression (balanced classes, scaled numeric features) is the baseline; a
 balanced HistGradientBoosting classifier is the challenger. The model with the higher

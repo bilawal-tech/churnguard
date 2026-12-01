@@ -167,7 +167,22 @@ def _class_counts(labels: pd.Series) -> dict[str, int]:
     }
 
 
+def _latest_cutoff_rows(frame: pd.DataFrame) -> pd.DataFrame:
+    if "cutoff_date" not in frame.columns:
+        return frame
+    cutoff_dates = pd.to_datetime(frame["cutoff_date"], errors="raise")
+    if cutoff_dates.isna().any():
+        raise ValueError("Gold input contains null cutoff_date values")
+    latest_cutoff = cutoff_dates.max()
+    return (
+        frame.loc[cutoff_dates.eq(latest_cutoff)]
+        .drop(columns=["cutoff_date"])
+        .reset_index(drop=True)
+    )
+
+
 def fit_churn_models(frame: pd.DataFrame) -> dict[str, Any]:
+    frame = _latest_cutoff_rows(frame)
     required = {"customer_id", "churned_60d"}
     missing = required.difference(frame.columns)
     if missing:
@@ -287,7 +302,7 @@ def main() -> None:
     root = Path.cwd()
     input_path = root / "data" / "gold" / "churn_features"
     output_dir = root / "data" / "ui"
-    frame = pd.read_parquet(input_path)
+    frame = _latest_cutoff_rows(pd.read_parquet(input_path))
     if len(frame) != EXPECTED_CUSTOMER_COUNT:
         raise ValueError(
             f"Expected {EXPECTED_CUSTOMER_COUNT} Gold customers; found {len(frame)}"

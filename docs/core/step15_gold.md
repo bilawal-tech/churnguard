@@ -1,24 +1,37 @@
-# Step 15: Gold (churn features + label)
+# Step 15: Gold (multi-cutoff churn features + labels)
 
 Run in WSL from the project root after Silver:
 
     python -m gold.run
     python -m gold.verify_gold
 
-Gold reads Silver Parquet and writes one table to `data/gold/churn_features`.
-The cohort is customers active on 2026-07-28. `churned_60d` marks a
-`CHURNED` status beginning from 2026-07-29 through 2026-09-26, inclusive.
+Gold overwrites `data/gold/churn_features` with one Parquet dataset containing
+cutoff cohorts for 2026-06-02, 2026-06-16, 2026-06-30, 2026-07-14, and
+2026-07-28. The dataset is partitioned by `cutoff_date`. A customer can appear
+once per cutoff; each cohort contains customers active on its cutoff date.
+`churned_60d` is 1 when a `CHURNED` status has `valid_from` from cutoff + 1
+through cutoff + 60 days, inclusive, and 0 otherwise. The 2026-07-28 cohort
+retains the prior 21,531 active rows.
 
-Features cover 7/30-day usage, usage change against the preceding 28-day weekly
-average, recharge, packages, offers, home-tower outages/health, and profile
-attributes; added usage signals include 7-day activity, inactivity recency,
-zero-use, 7-to-30-day usage ratio, never-recharged, and dropped-call ratio.
-Event inputs are limited to dates before the cutoff; tower outages
-are clipped to the 30 days before the cutoff. Missing numeric values are zero,
-missing categories are `unknown`, and missing days-since values are 999.
-Offer acceptances are reconstructed from pre-cutoff offer events rather than
-the full-period offer summary. Package renewals are counted from pre-cutoff
-package events rather than the full-period `subscriptions.n_renewals`.
+Existing features remain, with 11 additions: `balance_proxy`,
+`days_since_balance_event`, `spend_from_balance_since_balance_event`,
+`balance_est`, `low_balance_flag`, `usage_drop_ratio`,
+`usage_last3d_vs_prev4d`, `dropped_call_rate_7d`, `recharge_overdue_ratio`,
+`days_to_package_expiry`, and `consecutive_zero_usage_days`.
 
-Label/status history columns and other post-cutoff outcomes are never emitted
-as features. `group` is not a feature.
+Every feature uses input events dated strictly before its cutoff. Profile
+attributes come from the latest profile event before that cutoff. Balance
+snapshots use the latest prior recharge/package event; subsequent
+`spend_from_balance` is subtracted and the estimate is floored at zero.
+Postpaid balance features are zero. The 3-day/4-day usage ratio compares
+per-day averages; undefined usage baselines default to zero. With no balance
+snapshot, proxy and estimate default to zero, age to 999, and low-balance flag
+to zero. A missing-usage streak defaults to 999; missing package expiry uses -1.
+Recharge overdue uses average gaps between distinct prior recharge dates, with
+a one-day minimum denominator and zero when no recharge exists. For multiple
+active packages, expiry is the latest active expiry date.
+
+No `churn_reason`, `at_risk`, `inactivity_days`, `transition_date`, or
+`status` field is emitted as a feature. Status history is used only to select
+the cutoff cohort and construct the future label. Missing numeric features
+default deterministically and missing categories are `unknown`.

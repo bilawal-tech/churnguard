@@ -14,3 +14,14 @@ pyarrow
 
 # Development and tests
 pytest
+
+# FastAPI backend
+fastapi
+uvicorn
+sqlalchemy>=2.0
+bcrypt
+PyJWT
+pydantic-settings
+python-dotenv
+httpx
+psycopg[binary]

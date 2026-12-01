@@ -8,9 +8,11 @@ pytestmark = pytest.mark.skipif(
     reason="Gold Spark tests run in WSL",
 )
 
-from datetime import date
+from datetime import date, timedelta
 
-from gold.labels import active_customers_at_cutoff, build_churn_labels
+from pyspark.sql import functions as F
+
+from gold.labels import CUTOFF_DATES, active_customers_at_cutoff, build_churn_labels
 from silver.spark_session import build_spark
 
 
@@ -44,3 +46,56 @@ def test_cutoff_active_cohort_and_inclusive_label_window(spark):
         for row in build_churn_labels(active, history).collect()
     }
     assert labels == {"C1": 1, "C2": 1}
+
+
+def test_each_configured_cutoff_uses_its_own_active_cohort_and_label_window(spark):
+    rows = []
+    for index, cutoff_text in enumerate(CUTOFF_DATES):
+        cutoff = date.fromisoformat(cutoff_text)
+        prefix = f"C{index}"
+        rows.extend(
+            [
+                (f"{prefix}_positive", "ACTIVE", cutoff - timedelta(days=100), cutoff + timedelta(days=60)),
+                (f"{prefix}_positive", "CHURNED", cutoff + timedelta(days=60), None),
+                (f"{prefix}_negative", "ACTIVE", cutoff - timedelta(days=100), None),
+                (f"{prefix}_negative", "CHURNED", cutoff + timedelta(days=61), None),
+                (f"{prefix}_inactive", "ACTIVE", cutoff - timedelta(days=100), cutoff),
+                (f"{prefix}_future", "ACTIVE", cutoff + timedelta(days=1), None),
+            ]
+        )
+    history = spark.createDataFrame(
+        rows,
+        "customer_id string, status string, valid_from date, valid_to date",
+    )
+
+    assert CUTOFF_DATES == (
+        "2026-06-02",
+        "2026-06-16",
+        "2026-06-30",
+        "2026-07-14",
+        "2026-07-28",
+    )
+    for index, cutoff in enumerate(CUTOFF_DATES):
+        prefix = f"C{index}"
+        active = active_customers_at_cutoff(history, cutoff)
+        if cutoff == "2026-07-28":
+            unfiltered_ids = {
+                row["customer_id"] for row in active.collect()
+            }
+            assert {"C0_positive", "C0_negative"} < unfiltered_ids
+        active = active.where(F.col("customer_id").startswith(prefix))
+        assert {
+            row["customer_id"] for row in active.collect()
+        } == {f"{prefix}_positive", f"{prefix}_negative"}
+        labels = {
+            row["customer_id"]: row["churned_60d"]
+            for row in build_churn_labels(
+                active,
+                history,
+                cutoff_date=cutoff,
+            ).collect()
+        }
+        assert labels == {
+            f"{prefix}_positive": 1,
+            f"{prefix}_negative": 0,
+        }

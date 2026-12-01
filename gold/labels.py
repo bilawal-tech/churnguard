@@ -3,7 +3,14 @@ from __future__ import annotations
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-CUTOFF_DATE = "2026-07-28"
+CUTOFF_DATES = (
+    "2026-06-02",
+    "2026-06-16",
+    "2026-06-30",
+    "2026-07-14",
+    "2026-07-28",
+)
+CUTOFF_DATE = CUTOFF_DATES[-1]
 LABEL_WINDOW_DAYS = 60
 
 
