@@ -6,4 +6,5 @@ archive_v1/
 __pycache__/
 *.pyc
 .env
-*.pem
+*.pem.vscode/
+LATER_NOTES.md
