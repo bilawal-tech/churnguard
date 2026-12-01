@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import streamlit as st
+
+from ui.settings import API_BASE_URL
+
+TIMEOUT_SECONDS = 10.0
+
+
+class APIError(Exception):
+    """An API failure with a concise, user-facing message."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _session_token() -> str:
+    token = st.session_state.get("token")
+    if not token:
+        raise APIError("Please sign in to continue.")
+    return str(token)
+
+
+def _clear_session() -> None:
+    for key in ("token", "team_id", "role", "name"):
+        st.session_state[key] = None
+
+
+def _error_message(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+    except ValueError:
+        return f"API request failed (HTTP {response.status_code})."
+
+    detail: Any = payload.get("detail") if isinstance(payload, dict) else None
+    if isinstance(detail, list):
+        messages = [
+            str(item.get("msg", "Invalid request"))
+            for item in detail
+            if isinstance(item, dict)
+        ]
+        detail = "; ".join(messages)
+    if isinstance(detail, str) and detail.strip():
+        return detail
+    return f"API request failed (HTTP {response.status_code})."
+
+
+def _request(
+    method: str,
+    path: str,
+    *,
+    payload: dict[str, Any] | None = None,
+    authenticated: bool = True,
+) -> Any:
+    headers = {"Authorization": f"Bearer {_session_token()}"} if authenticated else {}
+    try:
+        with httpx.Client(base_url=API_BASE_URL, timeout=TIMEOUT_SECONDS) as client:
+            response = client.request(method, path, json=payload, headers=headers)
+    except httpx.RequestError as exc:
+        raise APIError(
+            f"Could not connect to the ChurnGuard API at {API_BASE_URL}."
+        ) from exc
+
+    if response.status_code == 401 and authenticated:
+        _clear_session()
+        st.rerun()
+    if not response.is_success:
+        raise APIError(_error_message(response), response.status_code)
+    if response.status_code == 204:
+        return None
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise APIError("The API returned an invalid response.") from exc
+
+
+def login(team_id: str, password: str) -> dict[str, Any]:
+    return _request(
+        "POST",
+        "/api/auth/login",
+        payload={"team_id": team_id, "password": password},
+        authenticated=False,
+    )
+
+
+def signup(
+    name: str,
+    team_id: str,
+    password: str,
+    invite_code: str | None = None,
+) -> dict[str, Any]:
+    return _request(
+        "POST",
+        "/api/auth/signup",
+        payload={
+            "name": name,
+            "team_id": team_id,
+            "password": password,
+            "invite_code": invite_code or None,
+        },
+        authenticated=False,
+    )
+
+
+def me() -> dict[str, Any]:
+    return _request("GET", "/api/auth/me")
+
+
+def get_alerts() -> list[dict[str, Any]]:
+    result = _request("GET", "/api/tower/alerts")
+    if not isinstance(result, list):
+        raise APIError("The API returned an invalid alerts response.")
+    return result
+
+
+def update_alert_status(
+    alert_id: str,
+    status: str,
+    note: str | None = None,
+) -> dict[str, Any]:
+    return _request(
+        "PATCH",
+        f"/api/tower/alerts/{alert_id}/status",
+        payload={"status": status, "note": note or None},
+    )
