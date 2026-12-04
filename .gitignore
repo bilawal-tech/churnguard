@@ -8,3 +8,5 @@ __pycache__/
 .env
 *.pem.vscode/
 LATER_NOTES.md
+
+.vscode/

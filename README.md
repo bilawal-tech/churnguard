@@ -20,15 +20,19 @@ ChurnGuard is a configurable telecom customer-churn and tower-health early-warni
 | 12 | S3 Bronze storage (masters snapshot uploader, micro-batched gzip consumer) | Done |
 | 13 | Full 180-day simulation & S3 Bronze backfill (17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id), 0 DLQ) | Done |
 | 14 | Silver PySpark ETL (`verify_silver` PASS) | Done |
-| 15 | Gold features and label (cutoff 2026-07-28, 60-day window, 21,531 rows, churn rate 10.7%) | Done |
-| 16 | Churn model (scikit-learn HistGradientBoosting, ROC-AUC 0.60, PR-AUC 0.168, precision in top 10% 18.6%) | Done |
-| 17 | Tower alerts Module A, rule-based (outage recall 74%, median lead time 12.5 h, episode precision 19% vs 1.5% base rate) | Done |
-| 18 | Offers analysis (treatment vs control uplift; no significant effect on recharge or 30-day churn) | Done |
-| 19 | Tower tables (status, performance, profile, alert report, alert impact) | Done |
-| 20 | Tower outage risk Module B (HistGradientBoosting, ROC-AUC 0.84, PR-AUC 0.53, outage recall 71%) | Done |
-| UI | Streamlit | In progress (Home and Field Team pages built; model tabs, role pages and tower detail pending) |
+| 15 | Gold: five cutoffs (2026-06-02, 06-16, 06-30, 07-14, 07-28); 105,739 rows; label = CHURNED within 60 days of cutoff; features use only pre-cutoff data | Done |
+| 16 | Churn model: scikit-learn HistGradientBoosting, ROC-AUC 0.60, PR-AUC 0.168, precision in top 10% 18.6%; currently trains on latest cutoff (21,531 rows), multi-cutoff training remains | Done |
+| 17 | Tower alerts Module A: rule-based; outage recall 74%, median lead time 12.5 h, episode precision 19% vs 1.5% base rate | Done |
+| 18 | Offers analysis: treatment vs control; no significant effect | Done |
+| 19 | Tower tables: status, performance, profile, alert report, alert impact | Done |
+| 20 | Tower outage risk Module B: HistGradientBoosting, ROC-AUC 0.84, PR-AUC 0.53, recall 71%; detects hardware and congestion, not fibre_cut or power_cut | Done |
+| 21 | UI data tables: customer tables | Done |
+| 22 | FastAPI backend: team-ID login, bcrypt, JWT, lockout, OPEN/ACKNOWLEDGED/RESOLVED alert workflow, SQLAlchemy on SQLite, PostgreSQL-ready | Done |
+| 23 | Streamlit UI: role-based Overview, Alerts, Towers, Tower Detail, Customers, Customer Detail, Churn, Offers and Teams pages | Done |
+| 24 | Customer and analytics UI: customer detail, churn zones and role-specific analytics | Done |
+| 25 | Demo scripts: tower down, recover and cleanup | Done |
 
-After Silver: Remaining: complaints model, UI role pages and model tabs, demo scripts, continuous micro-batch pipeline, PostgreSQL, Docker.
+Remaining: complaints model, customer and offer demos, live (streaming) pipeline, PostgreSQL, Docker and React frontend.
 
 Step 4 produces `customer_events`, `profile_events` and `usage_events`. Step 5 adds `tower_metrics_events` (hourly) and `network_events` (outage START and END), and tower health now changes `dropped_calls` and moves customers off a DOWN tower. Step 7 adds `recharge_events` and `package_events` and fills `active_package_ids`, `spend_from_package` and `spend_from_balance` in `usage_events`. Step 8 adds daily lifecycle decisions and `lifecycle_events`. Step 9 adds daily offer evaluation, treatment/control holdout, and `offer_events` (plus discounted or free `package_events` on acceptance). Step 10 adds post-hook dirty data injection (nulls, exact duplicates, and SQLite-persisted late events). Step 11 provisions the 9 Kafka topics (54 partitions) and replays local JSONL streams into Kafka with asynchronous batching, atomic checkpointing, and DLQ routing. Step 12 uploads master snapshots and consumes the 9 Kafka topics into date-partitioned `.jsonl.gz` objects in AWS S3 Bronze (`raw/`). Step 13 completes the full 180-day historical backfill of **17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id)** into S3 Bronze with zero DLQ records.
 
@@ -41,18 +45,19 @@ flowchart LR
     KAFKA --> BRONZE["S3 raw (Bronze)"]
     BRONZE --> SILVER["Cleansed (Silver)"]
     SILVER --> GOLD["Curated (Gold)"]
-    GOLD --> PG[("PostgreSQL")]
-    GOLD --> MODELS["Churn model, tower alerts"]
-    PG --> DASH["Dashboard"]
-    MODELS --> DASH
+    GOLD --> MODELS["Churn model, tower alerts and tower risk"]
+    GOLD --> UIDATA[("data/ui Parquet")]
+    MODELS --> UIDATA
+    UIDATA --> BACKEND["FastAPI + SQLite"]
+    BACKEND --> DASH["Streamlit dashboard"]
+    BACKEND -.-> PG[("PostgreSQL")]
 
     classDef done fill:#d4edda,stroke:#2e7d32,color:#000
     classDef wip fill:#fff3cd,stroke:#b8860b,color:#000
     classDef todo fill:#eeeeee,stroke:#888888,color:#000
     class SIM,JSONL,KAFKA,BRONZE done
     class SILVER done
-    class GOLD,MODELS done
-    class DASH wip
+    class GOLD,MODELS,UIDATA,BACKEND,DASH done
     class PG todo
 ```
 
@@ -64,27 +69,32 @@ Green is built, yellow is in progress, grey is planned. Local JSONL generation, 
 
 ```mermaid
 flowchart TD
-    SILVERD[("data/silver/")] --> GOLDF["gold/: churn_features + label"]
-    GOLDF --> CHURN["churn_model/: churn scores, metrics, importance"]
-    SILVERD --> TA["tower_alerts/: Module A rules, alerts, backtest"]
-    SILVERD --> TML["tower_ml/: Module B outage risk, 24 h"]
-    SILVERD --> OFFA["offers_analysis/: treatment vs control uplift"]
-    TA --> TT["tower_tables/: status, performance, profile, alert report, impact"]
-    TA --> COMB["tower_alerts_combined"]
-    TML --> COMB
-    CHURN --> UIDATA[("data/ui/ Parquet")]
-    TT --> UIDATA
-    COMB --> UIDATA
-    OFFA --> UIDATA
-    UIDATA --> APP["ui/: Streamlit app"]
+    SILVER[("data/silver/")] --> GOLD["gold/"]
+    GOLD --> CHURN["churn_model/"]
+    SILVER --> TA["tower_alerts/"]
+    SILVER --> TML["tower_ml/"]
+    SILVER --> OFFERS["offers_analysis/"]
+    TA --> TABLES["tower_tables/"]
+    TA --> COMBINED["tower_alerts_combined"]
+    TML --> COMBINED
+    GOLD --> UIDATA[("data/ui/ Parquet")]
+    CHURN --> UIDATA
+    TA --> UIDATA
+    TABLES --> UIDATA
+    TML --> UIDATA
+    COMBINED --> UIDATA
+    OFFERS --> UIDATA
+    UIDATA --> BACKEND["backend/: FastAPI + SQLite"]
+    BACKEND --> APP["ui/: Streamlit"]
 ```
 
-- **Gold:** the label is customer churn within 60 days of the 2026-07-28 cutoff. Features use only data available before the cutoff. `churn_reason`, `at_risk`, and `inactivity_days` are never features.
-- **Churn model:** a HistGradientBoosting classifier produces customer scores and model metrics. Gold features and leakage constraints feed the model.
-- **Offers analysis:** compares treatment and control groups with recharge and 30-day churn outcomes and reports confidence intervals or uplift.
-- **Module A:** rule-based HIGH/MEDIUM/LOW tower alerts use the existing threshold logic and nearest same-city field team.
-- **Module B:** the label is whether a tower outage starts in the next 24 hours. It uses a time-based train/test split and test PR-AUC to choose the model.
-- **Tower solutions:** tower tables summarize status, performance, profiles, current alerts and impacted customers for UI use.
+- **Gold:** builds cutoff-safe churn features and labels for five cutoffs from 2026-06-02 to 2026-07-28. It contains 105,739 rows; labels mean CHURNED within 60 days.
+- **Churn model:** HistGradientBoosting scores customers with ROC-AUC 0.60, PR-AUC 0.168 and 18.6% precision in the top 10%. Training currently uses the latest cutoff's 21,531 rows; multi-cutoff training remains.
+- **Module A (`tower_alerts/`):** produces rule-based outage alerts with 74% outage recall, 12.5 h median lead time and 19% episode precision (1.5% base rate). Alerts use the nearest same-city field team.
+- **Module B (`tower_ml/`):** predicts outages in the next 24 hours; recall is 71%, with ROC-AUC 0.84 and PR-AUC 0.53. Hardware and congestion are detected, while fibre_cut and power_cut are not.
+- **Tower tables:** `tower_tables/` builds status, performance, profile, alert report and alert impact tables. These and combined alert outputs are written for the UI.
+- **Offers analysis:** compares treatment and control outcomes, including recharge and 30-day churn. The overall effect is not significant.
+- **Backend and dashboard:** package outputs are materialized as Parquet under `data/ui/`; FastAPI serves the SQLite-backed alert workflow to the Streamlit role-based pages.
 
 The Module B hardware and congestion causes each recalled 29/29 and 3/3 outages, while fibre_cut and power_cut both recalled 0 outages. Module A uses the existing rule and backtest results; offers analysis reports treatment/control uplift and 95% confidence intervals.
 
@@ -445,6 +455,11 @@ tower_tables/           Tower status, performance, profile and impact tables
   run.py                Tower-table entry point
 tower_ml/               Module B tower-outage risk model
   train.py              ML dataset, training and evaluation
+backend/                FastAPI backend, SQLAlchemy and authentication
+  settings.py, db.py, models.py, security.py, main.py
+  routers/auth.py       Signup, login and current-user routes
+  routers/tower.py      Tower alert workflow routes
+  seed_demo.py          Demo account and database seeding
 ingestion/              Kafka and AWS S3 Bronze pipeline
   settings.py           Kafka/S3 config loader and topic retention/partition defaults
   topics.py             9-topic registry and deterministic partition key mapping
@@ -475,14 +490,20 @@ silver/                 PySpark Silver ETL package
   run.py                Silver table ETL entry point
   verify_silver.py      Silver data quality and row-count verification
   tables/               dims, customers, usage, facts, lifecycle, network modules
-ui/                     Streamlit dashboard
-  app.py                Streamlit app
-  common.py             Shared UI helpers
-  build_ui_data.py      UI Parquet build entry point
-  pages/
-    1_Field_Team.py     Field Team page
+data/ui/                Parquet datasets read by the dashboard
+ui/                     Streamlit role-based dashboard
+  app.py, data.py, api_client.py, settings.py
+  views/                overview, alerts, towers, tower_detail, customers,
+                        customer_detail, churn, offers, teams (9 pages)
+    _components.py      Shared page components
+  customer_tables.py    Customer table output builder
+  common.py             Shared helpers; tower_alerts imports nearest_team and to_pkt
+demo/                   Tower alert demo scripts
+  tower_down.py         Create a tower-down alert demo
+  tower_recover.py      Recover the demo tower
+  cleanup.py            Remove demo state
 state/                  SQLite runtime state and producer checkpoints (git-ignored)
-tests/                  Automated tests (341 passed)
+tests/                  Automated tests (341 passed, 10 skipped)
   test_silver_*.py      Silver ETL tests (run in WSL)
 tools/                  Source-checking and package-data scripts
 ```
@@ -529,10 +550,10 @@ Run in PowerShell:
 python -m simulator.run_masters --config config/config_test.yaml
 ```
 
-Run the full test suite in PowerShell (Silver tests are skipped on Windows and run in WSL):
+Run the test suite in PowerShell (last reported: 341 passed, 10 skipped; Silver tests are skipped on Windows and run in WSL):
 
 ```powershell
-python -m pytest tests -v
+python -m pytest tests -q
 ```
 
 Sync Bronze files from S3 to `data/bronze/` using the Windows venv:
@@ -579,8 +600,44 @@ Run tower alerts and UI tables in Windows PowerShell:
 ```powershell
 python -m tower_alerts.run
 python -m tower_tables.run
+python -m ui.customer_tables
 python -m ui.build_ui_data
+```
+
+Seed demo users in Windows PowerShell after setting `DEMO_PASSWORD` in the environment:
+
+```powershell
+python -m backend.seed_demo
+```
+
+Start the API in Windows PowerShell (terminal 1):
+
+```powershell
+uvicorn backend.main:app --reload
+```
+
+Start Streamlit in Windows PowerShell (terminal 2):
+
+```powershell
 streamlit run ui/app.py
+```
+
+Run the tower-down demo in Windows PowerShell:
+
+```powershell
+python -m demo.tower_down --tower T02011
+```
+
+Recover the demo tower in Windows PowerShell:
+
+```powershell
+python -m demo.tower_recover --tower T02011
+```
+
+Clean up the demo in Windows PowerShell:
+
+```powershell
+python -m demo.cleanup
 ```
 
 Run the end-to-end check of the customer, billing, usage, tower, offer, lifecycle and dirty-data pipeline (test config; it writes only to `data/test_run*` and `state/test_sim*.db` and deletes them first):
@@ -645,16 +702,26 @@ Master-data output is written under `data/raw/`. Full 180-day Bronze ingestion (
 
 The profile shares, persona tables and usage constants live in code (`simulator/customers/events.py` and `simulator/usage/generator.py`), the tower model constants (failure rates, durations, signal levels, hourly weights) live in `simulator/towers/model.py` and `simulator/towers/hook.py`, and the billing constants (recharge amounts and shares, channel shares, buying chances, out-of-bundle rates, region mapping) live in `simulator/billing/engine.py`, not in the config.
 
+## Roles and login
+
+- **FT (field team):** can see only their own team's alerts and can Acknowledge or Resolve them.
+- **RT (retention):** can access customers, churn, offers and towers.
+- **MG (management):** can access all pages, including Teams.
+- **Signup:** an FT `team_id` must exist in `data/silver/dim_field_team`; RT and MG signups require the invite codes configured in `.env`.
+- **Secrets:** `JWT_SECRET`, invite codes and `DEMO_PASSWORD` belong in `.env`. `.env` is not committed; use `.env.example` as the template. Do not put real passwords or invite codes in this README.
+
 ## Known limitations
 
-- The churn model's ROC-AUC of 0.60 is modest because about 90% of churn from `HIGH_PRICE` and `COMPETITOR_OFFER` is linked more to simulator behavior and chance than to stable model features.
-- `POOR_NETWORK` and `USAGE_DECLINE` churn are rarer and harder for the model to distinguish.
-- Fibre-cut and power-cut outages usually have no precursor signal, so the early-warning rules miss them and may only create a HIGH alert after the outage starts.
+- The churn model's ROC-AUC of 0.60 is modest: about 90% of simulator churn comes from `HIGH_PRICE` and `COMPETITOR_OFFER`, which are less tied to observed behavior.
+- `POOR_NETWORK` and `USAGE_DECLINE` are less likely churn causes in this simulator.
+- Fibre-cut and power-cut outages are not detected as precursors, so alerts catch them only after the outage starts.
 - MEDIUM alerts are noisy and produce false alarms.
 - Offers have no significant overall effect on recharge or 30-day churn.
 - Complaints data and a complaints model are not implemented.
 - All data is synthetic.
+- Churn zones are rank-based on 2026-07-28 scores: top 10% RED, next 20% AMBER, and the rest GREEN.
 - Module B selects the model using test PR-AUC, so this is an optimistic model-selection result.
+- The UI reads Parquet files under `data/ui/`; live streaming is not implemented yet.
 - The tower profile tier named `Needs attention` is shown in the UI as `Lowest 20%`.
 
 ## Documentation
@@ -675,7 +742,193 @@ The profile shares, persona tables and usage constants live in code (`simulator/
 - `docs/core/step18_offers_analysis.md`: treatment/control offers uplift analysis
 - `docs/core/step19_tower_tables.md`: tower status, performance, profile and impact tables
 - `docs/core/step20_tower_ml.md`: tower outage-risk ML dataset and evaluation
+- `docs/core/step21_ui_data.md`: UI Parquet tables, including customer tables
+- `docs/core/step22_backend.md`: FastAPI authentication, alert workflow and database setup
+- `docs/core/step23_ui.md`: role-based Streamlit UI and customer/analytics pages
+- `docs/core/step24_ui_customers.md`: customer and analytics UI details
+- `docs/core/step25_demo.md`: tower alert demo workflow
 - `docs/medallion/silver_layer.md`: Silver layer documentation
 - `docs/medallion/`: Bronze and Silver layer documentation
 - `docs/master/`: master-data summary and data flow
 - `docs/tools/`: how the Jazz package data was collected
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Requested chat rename
+Completed with input: {
+  "title": "Update project README",
+  "automatic": true
+}
+
+Read , lines 1 to 240
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    1,
+    240
+  ]
+}
+
+Read , lines 241 to 480
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    241,
+    480
+  ]
+}
+
+Read , lines 481 to 700
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    481,
+    700
+  ]
+}
+
+Find files matching `docs/core/step{15,16,17,18,19,20,21,22,23,24,25}*`
+
+Read 
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\docs\\core\\step24_ui_customers.md"
+}
+
+Read 
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\docs\\core\\step23_ui.md"
+}
+
+Read 
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\docs\\core\\step22_backend.md"
+}
+
+Read 
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\docs\\core\\step25_demo.md"
+}
+
+Find files matching `ui/**/*.py`
+
+Find files matching `backend/**/*.py`
+
+Read , lines 385 to 495
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    385,
+    495
+  ]
+}
+
+README ki requested sections aur existing docs links align kar raha hoon; test command nahi chalaunga, aapke diye hue count ko hi use karunga.
+
+Edit 
+
+Search for `nearest_team|to_pkt`
+
+"Apply Patch" failed
+Completed with input: "*** Begin Patch\n*** Update File: README.md\n@@\n gold/                   settings, features, labels, run, verify_gold\n churn_model/            churn model training\n   train.py              Model training and scoring\n+  outputs/              Model, scores, metrics and feature importance under data/\n offers_analysis/        Treatment/control offer uplift analysis\n   run.py                Analysis entry point\n tower_alerts/           Module A rule-based tower alerts\n   rules.py              Alert rules and backtest metrics\n   run.py                Alert history and UI entry point\n@@\n tower_ml/               Module B tower-outage risk model\n   train.py              ML dataset, training and evaluation\n+backend/                FastAPI backend, SQLAlchemy and authentication\n+  settings.py, db.py, models.py, security.py, main.py\n+  routers/auth.py       Signup, login and current-user routes\n+  routers/tower.py      Tower alert workflow routes\n+  seed_demo.py          Demo account and database seeding\n ingestion/              Kafka and AWS S3 Bronze pipeline\n@@\n-ui/                     Streamlit dashboard\n-  app.py                Streamlit app\n-  common.py             Shared UI helpers\n-  build_ui_data.py      UI Parquet build entry point\n-  pages/\n-    1_Field_Team.py     Field Team page\n+data/ui/                Parquet datasets read by the dashboard\n+ui/                     Streamlit role-based dashboard\n+  app.py, data.py, api_client.py, settings.py\n+  views/                overview, alerts, towers, tower_detail, customers,\n+                        customer_detail, churn, offers, teams (9 pages)\n+    _components.py      Shared page components\n+  customer_tables.py    Customer table output builder\n+  common.py             Shared helpers; tower_alerts uses nearest_team and to_pkt\n+demo/                   Tower alert demo scripts\n+  tower_down.py         Create a tower-down alert demo\n+  tower_recover.py      Recover the demo tower\n+  cleanup.py            Remove demo state\n state/                  SQLite runtime state and producer checkpoints (git-ignored)\n-tests/                  Automated tests (341 passed)\n+tests/                  Automated tests (341 passed, 10 skipped)\n   test_silver_*.py      Silver ETL tests (run in WSL)\n@@\n Run Gold and model solutions in WSL:\n \n Run in WSL Ubuntu:\n@@\n python -m tower_ml.train\n python -m offers_analysis.run\n ```\n \n-`tower_ml.train` takes roughly 16 minutes.\n+`tower_ml.train` takes roughly 16 minutes.\n \n-Run tower alerts and UI tables in Windows PowerShell:\n+Run tower alerts and UI tables in Windows PowerShell:\n \n ```powershell\n python -m tower_alerts.run\n python -m tower_tables.run\n+python -m ui.customer_tables\n python -m ui.build_ui_data\n-streamlit run ui/app.py\n ```\n \n+Seed demo users in Windows PowerShell after setting `DEMO_PASSWORD` in the environment:\n+\n+```powershell\n+python -m backend.seed_demo\n+```\n+\n+Start the API in Windows PowerShell (terminal 1):\n+\n+```powershell\n+uvicorn backend.main:app --reload\n+```\n+\n+Start Streamlit in Windows PowerShell (terminal 2):\n+\n+```powershell\n+streamlit run ui/app.py\n+```\n+\n+Run the tower-down demo in Windows PowerShell:\n+\n+```powershell\n+python -m demo.tower_down --tower T02011\n+```\n+\n+Recover the demo tower in Windows PowerShell:\n+\n+```powershell\n+python -m demo.tower_recover --tower T02011\n+```\n+\n+Clean up the demo in Windows PowerShell:\n+\n+```powershell\n+python -m demo.cleanup\n+```\n+\n@@\n ## Configuration\n@@\n The profile shares, persona tables and usage constants live in code (`simulator/customers/events.py` and `simulator/usage/generator.py`), the tower model constants (failure rates, durations, signal levels, hourly weights) live in `simulator/towers/model.py` and `simulator/towers/hook.py`, and the billing constants (recharge amounts and shares, channel shares, buying chances, out-of-bundle rates, region mapping) live in `simulator/billing/engine.py`, not in the config.\n \n+## Roles and login\n+\n+- **FT (field team):** can see only their own team's alerts and can Acknowledge or Resolve them.\n+- **RT (retention):** can access customers, churn, offers and towers.\n+- **MG (management):** can access all pages, including Teams.\n+- **Signup:** an FT `team_id` must exist in `data/silver/dim_field_team`; RT and MG signups require the invite codes configured in `.env`.\n+- **Secrets:** `JWT_SECRET`, invite codes and `DEMO_PASSWORD` belong in `.env`. `.env` is not committed; use `.env.example` as the template. Do not put real passwords or invite codes in this README.\n+\n ## Known limitations\n \n-- The churn model's ROC-AUC of 0.60 is modest because about 90% of churn from `HIGH_PRICE` and `COMPETITOR_OFFER` is linked more to simulator behavior and chance than to stable model features.\n-- `POOR_NETWORK` and `USAGE_DECLINE` churn are rarer and harder for the model to distinguish.\n-- Fibre-cut and power-cut outages usually have no precursor signal, so the early-warning rules miss them and may only create a HIGH alert after the outage starts.\n+- The churn model's ROC-AUC of 0.60 is modest: about 90% of simulator churn comes from `HIGH_PRICE` and `COMPETITOR_OFFER`, which are less tied to observed behavior.\n+- `POOR_NETWORK` and `USAGE_DECLINE` are less likely churn causes in this simulator.\n+- Fibre-cut and power-cut outages are not detected as precursors, so alerts catch them only after the outage starts.\n - MEDIUM alerts are noisy and produce false alarms.\n - Offers have no significant overall effect on recharge or 30-day churn.\n - Complaints data and a complaints model are not implemented.\n - All data is synthetic.\n-- Module B selects the model using test PR-AUC, so this is an optimistic model-selection result.\n+- Churn zones are rank-based on 2026-07-28 scores: top 10% RED, next 20% AMBER, and the rest GREEN.\n+- Module B selects the model using test PR-AUC, so this is an optimistic model-selection result.\n+- The UI reads Parquet files under `data/ui/`; live streaming is not implemented yet.\n - The tower profile tier named `Needs attention` is shown in the UI as `Lowest 20%`.\n@@\n - `docs/core/step19_tower_tables.md`: tower status, performance, profile and impact tables\n - `docs/core/step20_tower_ml.md`: tower outage-risk ML dataset and evaluation\n+- `docs/core/step21_ui_data.md`: UI Parquet tables, including customer tables\n+- `docs/core/step22_backend.md`: FastAPI authentication, alert workflow and database setup\n+- `docs/core/step23_ui.md`: role-based Streamlit UI and customer/analytics pages\n+- `docs/core/step24_ui_customers.md`: customer and analytics UI details\n+- `docs/core/step25_demo.md`: tower alert demo workflow\n*** End Patch\n"
+Tool execution failed: Failed to apply patch: Error: Failed to find expected lines in C:\Users\HM Traders\Desktop\Netsol\Projects\churnguard\README.md:
+Run Gold and model solutions in WSL:
+
+Run in WSL Ubuntu:
+
+Read , lines 365 to 445
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    365,
+    445
+  ]
+}
+
+Read , lines 510 to 680
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    510,
+    680
+  ]
+}
+
+Edit 
+
+Edit 
+
+Edit 
+
+Ran terminal command: git --no-pager diff --stat README.md; git status --short
+
+Read , lines 1 to 115
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    1,
+    115
+  ]
+}
+
+Read , lines 435 to 515
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    435,
+    515
+  ]
+}
+
+Read , lines 550 to 700
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    550,
+    700
+  ]
+}
+
+Read , lines 690 to 760
+Completed with input: {
+  "path": "C:\\Users\\HM Traders\\Desktop\\Netsol\\Projects\\churnguard\\README.md",
+  "view_range": [
+    690,
+    760
+  ]
+}
+
+Ran terminal command: git --no-pager diff --check -- README.md; git --no-pager diff --stat README.md
+
+README mein status steps 15–25, architecture diagrams, project structure, run commands, roles/login, known limitations aur docs list update ki. Test command nahi chalaya; README mein aapka diya count, **341 passed, 10 skipped**, likha hai.
+
+`README.md` ka diff stat:
+
+```text
+ README.md | 164 ++++++++++++++++++++++++++++++++++++++++++++------------------
+ 1 file changed, 118 insertions(+), 46 deletions(-)
+```
+
+Worktree mein `.vscode/` untracked hai; use nahi chheda.
+
+Everything up-to-date
+ M README.md
+?? .vscode/
