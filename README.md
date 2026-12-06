@@ -21,7 +21,7 @@ ChurnGuard is a configurable telecom customer-churn and tower-health early-warni
 | 13 | Full 180-day simulation & S3 Bronze backfill (17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id), 0 DLQ) | Done |
 | 14 | Silver PySpark ETL (`verify_silver` PASS) | Done |
 | 15 | Gold: five cutoffs (2026-06-02, 06-16, 06-30, 07-14, 07-28); 105,739 rows; label = CHURNED within 60 days of cutoff; features use only pre-cutoff data | Done |
-| 16 | Churn model: scikit-learn HistGradientBoosting, ROC-AUC 0.60, PR-AUC 0.168, precision in top 10% 18.6%; currently trains on latest cutoff (21,531 rows), multi-cutoff training remains | Done |
+| 16 | Churn model: HistGradientBoosting trained across five cutoffs (105,739 rows), customer_id 80/20 split, no class_weight; ROC-AUC 0.562, PR-AUC 0.148, top-10% precision 16.0% | Done |
 | 17 | Tower alerts Module A: rule-based; outage recall 74%, median lead time 12.5 h, episode precision 19% vs 1.5% base rate | Done |
 | 18 | Offers analysis: treatment vs control; no significant effect | Done |
 | 19 | Tower tables: status, performance, profile, alert report, alert impact | Done |
@@ -89,7 +89,7 @@ flowchart TD
 ```
 
 - **Gold:** builds cutoff-safe churn features and labels for five cutoffs from 2026-06-02 to 2026-07-28. It contains 105,739 rows; labels mean CHURNED within 60 days.
-- **Churn model:** HistGradientBoosting scores customers with ROC-AUC 0.60, PR-AUC 0.168 and 18.6% precision in the top 10%. Training currently uses the latest cutoff's 21,531 rows; multi-cutoff training remains.
+- **Churn model:** HistGradientBoosting is selected from five cutoffs (105,739 rows), using a customer_id 80/20 split without class_weight; random-split ROC-AUC is 0.562, PR-AUC 0.148 and top-10% precision 16.0%. Scoring on 2026-09-27 covered 22,335 customers (22,302 currently ACTIVE). Zones rank scored ACTIVE customers: top 10% RED, next 20% AMBER, remainder GREEN.
 - **Module A (`tower_alerts/`):** produces rule-based outage alerts with 74% outage recall, 12.5 h median lead time and 19% episode precision (1.5% base rate). Alerts use the nearest same-city field team.
 - **Module B (`tower_ml/`):** predicts outages in the next 24 hours; recall is 71%, with ROC-AUC 0.84 and PR-AUC 0.53. Hardware and congestion are detected, while fibre_cut and power_cut are not.
 - **Tower tables:** `tower_tables/` builds status, performance, profile, alert report and alert impact tables. These and combined alert outputs are written for the UI.
@@ -712,14 +712,14 @@ The profile shares, persona tables and usage constants live in code (`simulator/
 
 ## Known limitations
 
-- The churn model's ROC-AUC of 0.60 is modest: about 90% of simulator churn comes from `HIGH_PRICE` and `COMPETITOR_OFFER`, which are less tied to observed behavior.
+- The churn model's ROC-AUC of 0.562 is modest because about 90% of simulator churn comes from `HIGH_PRICE` and `COMPETITOR_OFFER`.
 - `POOR_NETWORK` and `USAGE_DECLINE` are less likely churn causes in this simulator.
 - Fibre-cut and power-cut outages are not detected as precursors, so alerts catch them only after the outage starts.
 - MEDIUM alerts are noisy and produce false alarms.
 - Offers have no significant overall effect on recharge or 30-day churn.
 - Complaints data and a complaints model are not implemented.
 - All data is synthetic.
-- Churn zones are rank-based on the score date recorded in `churn_scores.parquet`: top 10% RED, next 20% AMBER, and the rest GREEN.
+- Churn zones rank scored ACTIVE customers on the score date recorded in `churn_scores.parquet`: top 10% RED, next 20% AMBER, remainder GREEN; SUSPENDED/CHURNED retain their status and unscored customers are NOT_SCORED.
 - Module B selects the model using test PR-AUC, so this is an optimistic model-selection result.
 - The UI reads Parquet files under `data/ui/`; live streaming is not implemented yet.
 - The tower profile tier named `Needs attention` is shown in the UI as `Lowest 20%`.
