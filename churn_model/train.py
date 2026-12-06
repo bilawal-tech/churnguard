@@ -16,15 +16,19 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
+    brier_score_loss,
     confusion_matrix,
     f1_score,
     precision_score,
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+from gold.settings import SCORING_CUTOFF_DATE
+from ui.zones import rank_zone
 
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
@@ -36,21 +40,27 @@ HIST_GRADIENT_MAX_DEPTH = 3
 HIST_GRADIENT_LEARNING_RATE = 0.05
 HIST_GRADIENT_MAX_ITER = 200
 PERMUTATION_REPEATS = 5
-EXPECTED_CUSTOMER_COUNT = 21_531
-HIGH_RISK_THRESHOLD = 0.5
-MEDIUM_RISK_THRESHOLD = 0.25
+LABEL_COLUMN = "churned_60d"
+CUSTOMER_COLUMN = "customer_id"
+CUTOFF_COLUMN = "cutoff_date"
+NON_FEATURE_COLUMNS = {
+    CUSTOMER_COLUMN,
+    LABEL_COLUMN,
+    CUTOFF_COLUMN,
+    "status",
+    "churn_reason",
+    "at_risk",
+    "inactivity_days",
+}
 
 
-def _feature_columns(features: pd.DataFrame) -> tuple[list[str], list[str]]:
-    numeric = [
-        column for column in features.columns if is_numeric_dtype(features[column])
+def _feature_columns(features: pd.DataFrame) -> list[str]:
+    columns = [
+        column for column in features.columns if column not in NON_FEATURE_COLUMNS
     ]
-    categorical = [
-        column for column in features.columns if column not in numeric
-    ]
-    if not numeric and not categorical:
+    if not columns:
         raise ValueError("Gold input contains no model features")
-    return numeric, categorical
+    return columns
 
 
 def _make_pipeline(
@@ -96,6 +106,34 @@ def _make_pipeline(
     )
 
 
+def _make_models(
+    numeric_columns: list[str],
+    categorical_columns: list[str],
+) -> dict[str, Pipeline]:
+    return {
+        "logistic_regression": _make_pipeline(
+            numeric_columns,
+            categorical_columns,
+            LogisticRegression(
+                max_iter=LOGISTIC_MAX_ITER,
+                random_state=RANDOM_STATE,
+            ),
+            scale_numeric=True,
+        ),
+        "hist_gradient_boosting": _make_pipeline(
+            numeric_columns,
+            categorical_columns,
+            HistGradientBoostingClassifier(
+                max_depth=HIST_GRADIENT_MAX_DEPTH,
+                learning_rate=HIST_GRADIENT_LEARNING_RATE,
+                max_iter=HIST_GRADIENT_MAX_ITER,
+                random_state=RANDOM_STATE,
+            ),
+            scale_numeric=False,
+        ),
+    }
+
+
 def _top_fraction_metrics(
     labels: pd.Series,
     probabilities: np.ndarray,
@@ -116,7 +154,9 @@ def _evaluate(
     y_train: pd.Series,
     X_test: pd.DataFrame,
     y_test: pd.Series,
-) -> tuple[dict[str, Any], np.ndarray, np.ndarray]:
+) -> dict[str, Any]:
+    if y_train.nunique() != 2 or y_test.nunique() != 2:
+        raise ValueError("Training and test splits must each contain both churn classes")
     model.fit(X_train, y_train)
     test_probabilities = model.predict_proba(X_test)[:, 1]
     predictions = (test_probabilities >= THRESHOLD).astype(int)
@@ -127,9 +167,82 @@ def _evaluate(
         "precision": float(precision_score(y_test, predictions, zero_division=0)),
         "recall": float(recall_score(y_test, predictions, zero_division=0)),
         "f1": float(f1_score(y_test, predictions, zero_division=0)),
+        "brier_score": float(brier_score_loss(y_test, test_probabilities)),
+        "average_predicted_probability": float(test_probabilities.mean()),
+        "actual_churn_rate": float(y_test.mean()),
         "top_10_percent": _top_fraction_metrics(y_test, test_probabilities),
+        "confusion_matrix": confusion_matrix(
+            y_test,
+            predictions,
+            labels=[0, 1],
+        ).tolist(),
     }
-    return metrics, model.predict_proba(X_train)[:, 1], test_probabilities
+    return metrics
+
+
+def _class_counts(labels: pd.Series) -> dict[str, int]:
+    return {
+        str(int(label)): int(count)
+        for label, count in labels.value_counts().sort_index().items()
+    }
+
+
+def _date_values(values: pd.Series) -> pd.Series:
+    dates = pd.to_datetime(values, errors="raise")
+    if dates.isna().any():
+        raise ValueError("Gold input contains null cutoff_date values")
+    return dates.dt.normalize()
+
+
+def _group_split(
+    frame: pd.DataFrame,
+    labels: pd.Series,
+) -> tuple[np.ndarray, np.ndarray]:
+    splitter = GroupShuffleSplit(
+        n_splits=1,
+        test_size=TEST_SIZE,
+        random_state=RANDOM_STATE,
+    )
+    train_indexes, test_indexes = next(
+        splitter.split(frame, labels, groups=frame[CUSTOMER_COLUMN])
+    )
+    return train_indexes, test_indexes
+
+
+def _score_customers(
+    model: Pipeline,
+    frame: pd.DataFrame,
+    feature_columns: list[str],
+    score_as_of: str,
+) -> pd.DataFrame:
+    if CUSTOMER_COLUMN not in frame.columns:
+        raise ValueError("Scoring input is missing customer_id")
+    if frame[CUSTOMER_COLUMN].duplicated().any():
+        raise ValueError("Scoring input contains duplicate customer_id values")
+    if "status" in frame.columns:
+        frame = frame.loc[frame["status"].eq("ACTIVE")].copy()
+    missing_features = set(feature_columns).difference(frame.columns)
+    if missing_features:
+        raise ValueError(
+            f"Scoring input is missing model features: {sorted(missing_features)}"
+        )
+    if frame.empty:
+        raise ValueError("Scoring input contains no active customers")
+
+    probabilities = model.predict_proba(frame[feature_columns])[:, 1]
+    scores = pd.DataFrame(
+        {
+            CUSTOMER_COLUMN: frame[CUSTOMER_COLUMN].to_numpy(),
+            "churn_probability": probabilities,
+        }
+    )
+    scores["churn_prob"] = scores["churn_probability"]
+    ranked_scores = rank_zone(scores.assign(current_status="ACTIVE"))
+    scores["risk_band"] = ranked_scores["zone"].map(
+        {"RED": "High", "AMBER": "Medium", "GREEN": "Low"}
+    )
+    scores["score_as_of"] = pd.Timestamp(score_as_of).date()
+    return scores
 
 
 def _feature_importance(
@@ -160,155 +273,131 @@ def _feature_importance(
     )
 
 
-def _class_counts(labels: pd.Series) -> dict[str, int]:
-    return {
-        str(int(label)): int(count)
-        for label, count in labels.value_counts().sort_index().items()
-    }
-
-
-def _latest_cutoff_rows(frame: pd.DataFrame) -> pd.DataFrame:
-    if "cutoff_date" not in frame.columns:
-        return frame
-    cutoff_dates = pd.to_datetime(frame["cutoff_date"], errors="raise")
-    if cutoff_dates.isna().any():
-        raise ValueError("Gold input contains null cutoff_date values")
-    latest_cutoff = cutoff_dates.max()
-    return (
-        frame.loc[cutoff_dates.eq(latest_cutoff)]
-        .drop(columns=["cutoff_date"])
-        .reset_index(drop=True)
-    )
-
-
-def fit_churn_models(frame: pd.DataFrame) -> dict[str, Any]:
-    frame = _latest_cutoff_rows(frame)
-    required = {"customer_id", "churned_60d"}
+def fit_churn_models(
+    frame: pd.DataFrame,
+    scoring_frame: pd.DataFrame,
+) -> dict[str, Any]:
+    required = {CUSTOMER_COLUMN, CUTOFF_COLUMN, LABEL_COLUMN}
     missing = required.difference(frame.columns)
     if missing:
         raise ValueError(f"Gold input is missing required columns: {sorted(missing)}")
-    if frame["customer_id"].duplicated().any():
-        raise ValueError("Gold input contains duplicate customer_id values")
-    if frame["churned_60d"].isna().any():
+    if frame[[CUSTOMER_COLUMN, CUTOFF_COLUMN]].isna().any().any():
+        raise ValueError("Gold input contains null customer_id or cutoff_date values")
+    if frame.duplicated([CUSTOMER_COLUMN, CUTOFF_COLUMN]).any():
+        raise ValueError("Gold input contains duplicate customer_id/cutoff_date rows")
+    if frame[LABEL_COLUMN].isna().any():
         raise ValueError("Gold input contains null churned_60d labels")
 
-    X = frame.drop(columns=["customer_id", "churned_60d"])
-    y = frame["churned_60d"].astype(int)
-    if y.nunique() != 2:
+    dates = _date_values(frame[CUTOFF_COLUMN])
+    cutoff_dates = sorted(dates.unique())
+    if len(cutoff_dates) < 2:
+        raise ValueError("Training requires at least two cutoff dates")
+    if frame[LABEL_COLUMN].nunique() != 2:
         raise ValueError("Training requires both churn label classes")
-    numeric_columns, categorical_columns = _feature_columns(X)
-    X_train, X_test, y_train, y_test = train_test_split(
-        X,
-        y,
-        test_size=TEST_SIZE,
-        random_state=RANDOM_STATE,
-        stratify=y,
-    )
 
-    models = {
-        "logistic_regression": _make_pipeline(
-            numeric_columns,
-            categorical_columns,
-            LogisticRegression(
-                class_weight="balanced",
-                max_iter=LOGISTIC_MAX_ITER,
-                random_state=RANDOM_STATE,
-            ),
-            scale_numeric=True,
-        ),
-        "hist_gradient_boosting": _make_pipeline(
-            numeric_columns,
-            categorical_columns,
-            HistGradientBoostingClassifier(
-                class_weight="balanced",
-                max_depth=HIST_GRADIENT_MAX_DEPTH,
-                learning_rate=HIST_GRADIENT_LEARNING_RATE,
-                max_iter=HIST_GRADIENT_MAX_ITER,
-                random_state=RANDOM_STATE,
-            ),
-            scale_numeric=False,
-        ),
-    }
+    feature_columns = _feature_columns(frame)
+    X = frame[feature_columns].reset_index(drop=True)
+    y = frame[LABEL_COLUMN].astype(int).reset_index(drop=True)
+    groups = frame[CUSTOMER_COLUMN].reset_index(drop=True)
+    training_rows = frame.reset_index(drop=True)
+    numeric_columns = [
+        column for column in feature_columns if is_numeric_dtype(X[column])
+    ]
+    categorical_columns = [
+        column for column in feature_columns if column not in numeric_columns
+    ]
 
+    train_indexes, test_indexes = _group_split(training_rows, y)
+    train_customers = set(groups.iloc[train_indexes])
+    test_customers = set(groups.iloc[test_indexes])
+    if train_customers.intersection(test_customers):
+        raise ValueError("Customer group split placed a customer in both splits")
+
+    models = _make_models(numeric_columns, categorical_columns)
     model_metrics: dict[str, dict[str, Any]] = {}
-    probabilities: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     for name, model in models.items():
-        metrics, train_probabilities, test_probabilities = _evaluate(
-            model, X_train, y_train, X_test, y_test
+        model_metrics[name] = _evaluate(
+            model,
+            X.iloc[train_indexes],
+            y.iloc[train_indexes],
+            X.iloc[test_indexes],
+            y.iloc[test_indexes],
         )
-        model_metrics[name] = metrics
-        probabilities[name] = (train_probabilities, test_probabilities)
+
+    temporal_train = dates.isin(cutoff_dates[:-1]).to_numpy()
+    temporal_test = dates.eq(cutoff_dates[-1]).to_numpy()
+    temporal_metrics: dict[str, dict[str, Any]] = {}
+    for name, model in _make_models(numeric_columns, categorical_columns).items():
+        temporal_metrics[name] = _evaluate(
+            model,
+            X.loc[temporal_train],
+            y.loc[temporal_train],
+            X.loc[temporal_test],
+            y.loc[temporal_test],
+        )
 
     selected_name = max(
         model_metrics,
         key=lambda name: model_metrics[name]["roc_auc"],
     )
     selected_model = models[selected_name]
-    train_probabilities, test_probabilities = probabilities[selected_name]
-    selected_test_predictions = (
-        test_probabilities >= THRESHOLD
-    ).astype(int)
-    selected_metrics = model_metrics[selected_name]
-    selected_metrics["confusion_matrix"] = confusion_matrix(
-        y_test,
-        selected_test_predictions,
-        labels=[0, 1],
-    ).tolist()
-
-    train_scores = pd.DataFrame(
-        {
-            "customer_id": frame.loc[X_train.index, "customer_id"],
-            "churn_probability": train_probabilities,
-            "split": "train",
-        },
-        index=X_train.index,
-    )
-    test_scores = pd.DataFrame(
-        {
-            "customer_id": frame.loc[X_test.index, "customer_id"],
-            "churn_probability": test_probabilities,
-            "split": "test",
-        },
-        index=X_test.index,
-    )
-    scores = pd.concat([train_scores, test_scores]).sort_index()
-    scores["churn_prob"] = scores["churn_probability"]
-    scores["risk_band"] = np.select(
-        [
-            scores["churn_probability"] >= HIGH_RISK_THRESHOLD,
-            scores["churn_probability"] >= MEDIUM_RISK_THRESHOLD,
-        ],
-        ["High", "Medium"],
-        default="Low",
+    feature_importance = _feature_importance(
+        selected_model,
+        X.iloc[test_indexes],
+        y.iloc[test_indexes],
     )
 
-    importance = _feature_importance(selected_model, X_test, y_test)
+    # Refit on all labelled rows for scoring the independent active cohort.
+    selected_model.fit(X, y)
+    scores = _score_customers(
+        selected_model,
+        scoring_frame,
+        feature_columns,
+        SCORING_CUTOFF_DATE,
+    )
     return {
         "selected_model": selected_name,
         "models": model_metrics,
-        "class_counts": {
-            "all": _class_counts(frame["churned_60d"]),
-            "train": _class_counts(y_train),
-            "test": _class_counts(y_test),
+        "temporal_holdout": {
+            "train_cutoffs": [
+                pd.Timestamp(value).date().isoformat()
+                for value in cutoff_dates[:-1]
+            ],
+            "test_cutoff": pd.Timestamp(cutoff_dates[-1]).date().isoformat(),
+            "models": temporal_metrics,
         },
-        "top_10_percent": selected_metrics["top_10_percent"],
-        "confusion_matrix": selected_metrics["confusion_matrix"],
-        "scores": scores.reset_index(drop=True),
-        "feature_importance": importance,
+        "class_counts": {
+            "all": _class_counts(y),
+            "train": _class_counts(y.iloc[train_indexes]),
+            "test": _class_counts(y.iloc[test_indexes]),
+        },
+        "scoring_customer_count": len(scores),
+        "cutoff_counts": {
+            pd.Timestamp(cutoff).date().isoformat(): _class_counts(
+                y.loc[dates.eq(cutoff).to_numpy()]
+            )
+            for cutoff in cutoff_dates
+        },
+        "top_10_percent": model_metrics[selected_name]["top_10_percent"],
+        "confusion_matrix": model_metrics[selected_name]["confusion_matrix"],
+        "scores": scores,
+        "feature_importance": feature_importance,
+        "split_customer_ids": {
+            "train": train_customers,
+            "test": test_customers,
+        },
     }
 
 
 def main() -> None:
     root = Path.cwd()
     input_path = root / "data" / "gold" / "churn_features"
+    scoring_path = root / "data" / "gold" / "churn_scoring"
     output_dir = root / "data" / "ui"
-    frame = _latest_cutoff_rows(pd.read_parquet(input_path))
-    if len(frame) != EXPECTED_CUSTOMER_COUNT:
-        raise ValueError(
-            f"Expected {EXPECTED_CUSTOMER_COUNT} Gold customers; found {len(frame)}"
-        )
+    frame = pd.read_parquet(input_path)
+    scoring_frame = pd.read_parquet(scoring_path)
 
-    result = fit_churn_models(frame)
+    result = fit_churn_models(frame, scoring_frame)
     output_dir.mkdir(parents=True, exist_ok=True)
     result["scores"].to_parquet(
         output_dir / "churn_scores.parquet",
@@ -321,7 +410,10 @@ def main() -> None:
     metrics = {
         "selected_model": result["selected_model"],
         "models": result["models"],
+        "temporal_holdout": result["temporal_holdout"],
         "class_counts": result["class_counts"],
+        "scoring_customer_count": result["scoring_customer_count"],
+        "cutoff_counts": result["cutoff_counts"],
         "top_10_percent": result["top_10_percent"],
         "confusion_matrix": result["confusion_matrix"],
     }

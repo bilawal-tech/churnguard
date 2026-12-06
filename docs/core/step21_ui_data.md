@@ -6,9 +6,9 @@
 
 The usage window is inclusive: the latest `event_date` partition in
 `data/silver/fact_usage` and its preceding 29 dates. `fact_usage` is read with
-only the customer, tower, date, band, and requested measures. Score dates are
-not present in `churn_scores.parquet`, so `score_as_of` is the requested
-constant `2026-07-28`. Scores are exposed only for active customers.
+only the customer, tower, date, band, and requested measures. The
+`score_as_of` value comes from `churn_scores.parquet`; the dashboard does not
+hardcode a score date. Scores are exposed only for active customers.
 
 Daily usage and recharges are summed by customer and date; days without either
 source event are omitted. Tower `bands_served_30d` counts distinct bands per

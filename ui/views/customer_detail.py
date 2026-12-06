@@ -6,7 +6,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 import plotly.graph_objects as go
 
-from ui.data import load_customer_rows, load_ranked_customers
+from ui.data import load_customer_rows, load_ranked_customers, score_as_of_text
 from ui.views._components import (
     BADGE_ICONS,
     display_text,
@@ -53,7 +53,11 @@ def _sentence(customer: pd.Series, journey_row: pd.Series | None) -> str:
             "GREEN": "in the lower-risk 70%",
         }[zone]
         return f"{prefix}Churn probability **{float(probability):.0%}**, {meaning} ({zone})."
-    return prefix + "Not scored: this customer joined after the scoring date (2026-07-28)."
+    score_as_of = score_as_of_text(customer.get("score_as_of"))
+    return prefix + (
+        "Not scored: this customer joined after the scoring date "
+        f"({score_as_of})."
+    )
 
 
 # ------------------------------------------------------------------ tabs
@@ -218,4 +222,9 @@ def render() -> None:
         _render_towers(typed)
     with offer_tab:
         _render_offers(typed)
-    st.caption("Zones are rank-based on the 2026-07-28 churn scores.")
+    score_as_of = (
+        score_as_of_text(customer.get("score_as_of"))
+        if "score_as_of" in customer
+        else "score date unavailable"
+    )
+    st.caption(f"Zones are rank-based on the {score_as_of} churn scores.")

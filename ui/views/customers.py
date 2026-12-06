@@ -4,7 +4,12 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from ui.data import city_summary_with_ranked_zones, load_parquet, load_ranked_customers
+from ui.data import (
+    city_summary_with_ranked_zones,
+    load_parquet,
+    load_ranked_customers,
+    score_as_of_text,
+)
 from ui.views._components import (
     choice_control,
     format_count,
@@ -61,10 +66,16 @@ def _render_overview(ranked: pd.DataFrame, journey: pd.DataFrame) -> None:
     )
 
     with st.expander("What do the zones mean?"):
+        score_as_of = (
+            score_as_of_text(customers["score_as_of"].dropna().iloc[0])
+            if "score_as_of" in customers.columns
+            and customers["score_as_of"].notna().any()
+            else "score date unavailable"
+        )
         st.write(
             "Zones rank the **active** customers by churn risk. **RED** is the riskiest "
             "10%, **AMBER** the next 20% and **GREEN** the rest. Customers who joined "
-            "after the scoring date (2026-07-28) are **NOT_SCORED**."
+            f"after the scoring date ({score_as_of}) are **NOT_SCORED**."
         )
 
     summary = load_parquet("customer_city_summary")

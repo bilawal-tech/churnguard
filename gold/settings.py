@@ -5,6 +5,8 @@ from pathlib import Path
 
 from silver.settings import SilverSettings, load_silver_settings
 
+SCORING_CUTOFF_DATE = "2026-09-27"
+
 
 @dataclass(frozen=True)
 class GoldSettings:

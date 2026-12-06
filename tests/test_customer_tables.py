@@ -4,7 +4,7 @@ from datetime import date
 
 import pandas as pd
 
-from ui.customer_tables import build_customer_tables
+from ui.customer_tables import _build_overview, build_customer_tables
 
 
 def _write_inputs(root):
@@ -182,11 +182,13 @@ def _write_inputs(root):
                 "customer_id": "C1",
                 "churn_probability": 0.8,
                 "risk_band": "High",
+                "score_as_of": date(2026, 9, 27),
             },
             {
                 "customer_id": "C2",
                 "churn_probability": 0.7,
                 "risk_band": "High",
+                "score_as_of": date(2026, 9, 27),
             },
         ]
     ).to_parquet(ui / "churn_scores.parquet", engine="pyarrow", index=False)
@@ -204,7 +206,7 @@ def test_customer_tables_filter_window_and_hide_leakage(tmp_path):
     assert overview.loc["C2", "zone"] == "CHURNED"
     assert pd.isna(overview.loc["C2", "churn_probability"])
     assert overview.loc["C3", "zone"] == "NOT_SCORED"
-    assert overview["score_as_of"].eq(date(2026, 7, 28)).all()
+    assert overview["score_as_of"].eq(date(2026, 9, 27)).all()
 
     daily = tables["customer_daily_30d"]
     c1_latest = daily.loc[
@@ -239,3 +241,37 @@ def test_customer_tables_filter_window_and_hide_leakage(tmp_path):
         assert forbidden.isdisjoint(frame.columns)
     for table_name in tables:
         assert (ui / f"{table_name}.parquet").is_file()
+
+
+def test_customer_overview_ranks_100_active_customers_by_probability():
+    customer_ids = [f"C{index:03d}" for index in range(100)]
+    dim_customer = pd.DataFrame(
+        {
+            "customer_id": customer_ids,
+            "city": "Karachi",
+            "segment": "prepaid",
+            "arpu_band": "mid",
+            "device_type": "4G",
+            "signup_date": date(2025, 1, 1),
+            "home_tower_id": "T1",
+        }
+    )
+    customers_current = pd.DataFrame(
+        {"customer_id": customer_ids, "status": "ACTIVE"}
+    )
+    churn_scores = pd.DataFrame(
+        {
+            "customer_id": customer_ids,
+            "churn_probability": [1 - index / 100 for index in range(100)],
+            "risk_band": "Low",
+            "score_as_of": date(2026, 9, 27),
+        }
+    )
+
+    overview = _build_overview(dim_customer, customers_current, churn_scores)
+
+    assert overview["zone"].value_counts().to_dict() == {
+        "GREEN": 70,
+        "AMBER": 20,
+        "RED": 10,
+    }

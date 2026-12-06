@@ -8,6 +8,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.dataset as ds
 
+from ui.zones import rank_zone
+
 SILVER_DIR = Path("data/silver")
 UI_DIR = Path("data/ui")
 USAGE_COLUMNS = (
@@ -21,8 +23,6 @@ USAGE_COLUMNS = (
     "total_spend",
     "dropped_calls",
 )
-SCORE_AS_OF = date(2026, 7, 28)
-ZONE_BY_RISK = {"High": "RED", "Medium": "AMBER", "Low": "GREEN"}
 
 
 def _require_columns(
@@ -100,7 +100,7 @@ def _build_overview(
     )
     _require_columns(
         churn_scores.columns,
-        ["customer_id", "churn_probability", "risk_band"],
+        ["customer_id", "churn_probability", "risk_band", "score_as_of"],
         "churn_scores",
     )
 
@@ -114,6 +114,10 @@ def _build_overview(
         raise ValueError("customers_current contains duplicate customer_id values")
     if churn_scores["customer_id"].duplicated().any():
         raise ValueError("churn_scores contains duplicate customer_id values")
+    score_dates = pd.to_datetime(churn_scores["score_as_of"], errors="raise")
+    if score_dates.isna().any() or score_dates.dt.normalize().nunique() != 1:
+        raise ValueError("churn_scores must contain one non-null score_as_of date")
+    score_as_of = score_dates.iloc[0].date()
 
     overview = customers.merge(current, on="customer_id", how="left", validate="one_to_one")
     if overview["current_status"].isna().any():
@@ -126,25 +130,15 @@ def _build_overview(
     scores = churn_scores[
         ["customer_id", "churn_probability", "risk_band"]
     ].copy()
-    if scores["risk_band"].isna().any() or scores["churn_probability"].isna().any():
-        raise ValueError("churn_scores contains null probability or risk_band values")
-    invalid_bands = set(scores["risk_band"]) - set(ZONE_BY_RISK)
-    if invalid_bands:
-        raise ValueError(f"Unexpected churn risk bands: {sorted(invalid_bands)}")
+    if scores["churn_probability"].isna().any():
+        raise ValueError("churn_scores contains null probability values")
 
     overview = overview.merge(scores, on="customer_id", how="left", validate="one_to_one")
-    scored_active = overview["current_status"].eq("ACTIVE") & overview[
-        "risk_band"
-    ].notna()
-    overview.loc[~scored_active, ["churn_probability", "risk_band"]] = None
-    overview["zone"] = "NOT_SCORED"
     overview.loc[
-        overview["current_status"].isin(["SUSPENDED", "CHURNED"]), "zone"
-    ] = overview["current_status"]
-    overview.loc[scored_active, "zone"] = overview.loc[
-        scored_active, "risk_band"
-    ].map(ZONE_BY_RISK)
-    overview["score_as_of"] = SCORE_AS_OF
+        ~overview["current_status"].eq("ACTIVE"), ["churn_probability", "risk_band"]
+    ] = None
+    overview = rank_zone(overview)
+    overview["score_as_of"] = score_as_of
     return overview[
         [
             "customer_id",
@@ -396,7 +390,7 @@ def build_customer_tables(
     )
     churn_scores = _read_parquet(
         ui_dir / "churn_scores.parquet",
-        ["customer_id", "churn_probability", "risk_band"],
+        ["customer_id", "churn_probability", "risk_band", "score_as_of"],
         "churn_scores",
     )
     usage = _read_recent_usage(usage_path, window_start, as_of_date)

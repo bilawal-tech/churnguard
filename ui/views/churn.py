@@ -7,7 +7,13 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from ui.data import load_csv, load_json, load_ranked_customers
+from ui.data import (
+    load_csv,
+    load_json,
+    load_parquet,
+    load_ranked_customers,
+    score_as_of_text,
+)
 from ui.views._components import (
     format_count,
     format_percent,
@@ -42,9 +48,13 @@ def _model_numbers(metrics: dict[str, Any] | None) -> dict[str, Any]:
     selected = (metrics.get("models") or {}).get(metrics.get("selected_model"), {})
     top = selected.get("top_10_percent") or metrics.get("top_10_percent") or {}
     counts = (metrics.get("class_counts") or {}).get("all") or {}
-    total = sum(int(value) for value in counts.values()) if counts else None
+    training_total = sum(int(value) for value in counts.values()) if counts else None
     churned = counts.get("1", counts.get(1))
-    base_rate = (int(churned) / total) if total and churned is not None else None
+    base_rate = (
+        int(churned) / training_total
+        if training_total and churned is not None
+        else None
+    )
     precision = _number(top.get("precision"))
     return {
         "model": metrics.get("selected_model"),
@@ -52,7 +62,7 @@ def _model_numbers(metrics: dict[str, Any] | None) -> dict[str, Any]:
         "pr_auc": _number(selected.get("pr_auc")),
         "precision": precision,
         "recall": _number(top.get("recall")),
-        "scored": total,
+        "scored": metrics.get("scoring_customer_count", training_total),
         "base_rate": base_rate,
         "lift": (precision / base_rate) if precision is not None and base_rate else None,
     }
@@ -80,7 +90,7 @@ def _pretty_feature(name: object) -> str:
 
 
 # ------------------------------------------------------------------ tabs
-def _render_summary(numbers: dict[str, Any]) -> None:
+def _render_summary(numbers: dict[str, Any], score_as_of: str) -> None:
     st.caption(
         "Which customers are most likely to leave, and how far can we trust the model?"
     )
@@ -110,7 +120,8 @@ def _render_summary(numbers: dict[str, Any]) -> None:
         "competitor offers, which customer behaviour cannot predict well."
     )
     st.caption(
-        "Scores are from 2026-07-28 (customers active that day, 60-day outlook). "
+        f"Scores are from {score_as_of} (active customers on that day, "
+        "60-day outlook). "
         "The data is synthetic."
     )
 
@@ -257,12 +268,18 @@ def render() -> None:
     if metrics is None:
         st.info("Churn model results: " + NO_DATA)
     numbers = _model_numbers(metrics)
+    score_rows = load_parquet("churn_scores", columns=("score_as_of",))
+    score_as_of = (
+        score_as_of_text(score_rows["score_as_of"].iloc[0])
+        if not score_rows.empty and "score_as_of" in score_rows.columns
+        else "score date unavailable"
+    )
 
     summary_tab, quality_tab, risk_tab = st.tabs(
         ["Summary", "How good is the model", "Customers at risk"]
     )
     with summary_tab:
-        _render_summary(numbers)
+        _render_summary(numbers, score_as_of)
     with quality_tab:
         _render_quality(metrics, numbers)
     with risk_tab:

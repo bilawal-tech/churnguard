@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from ui.settings import PARQUET_FILES, UI_DATA_DIR
+from ui.zones import rank_zone
 
 TOWER_STATUSES = ("WORKING", "ALERT_LOW", "ALERT_MEDIUM", "ALERT_HIGH", "DOWN")
 CACHE_SECONDS = 300
@@ -50,6 +50,12 @@ def load_customer_rows(table_name: str, customer_id: str) -> pd.DataFrame:
     )
 
 
+def score_as_of_text(value: Any) -> str:
+    if value is None or pd.isna(value):
+        return "score date unavailable"
+    return pd.Timestamp(value).strftime("%Y-%m-%d")
+
+
 @st.cache_data(ttl=CACHE_SECONDS, show_spinner=False)
 def load_json(
     filename: str,
@@ -74,40 +80,6 @@ def load_csv(
     if not path.is_file():
         return pd.DataFrame()
     return pd.read_csv(path)
-
-
-def rank_zone(customers: pd.DataFrame) -> pd.DataFrame:
-    result = customers.copy()
-    status = (
-        result["current_status"].astype("string").str.upper().fillna("")
-        if "current_status" in result.columns
-        else pd.Series("", index=result.index, dtype="string")
-    )
-    probability = (
-        pd.to_numeric(result["churn_probability"], errors="coerce")
-        if "churn_probability" in result.columns
-        else pd.Series(np.nan, index=result.index, dtype=float)
-    )
-    zones = pd.Series("NOT_SCORED", index=result.index, dtype="string")
-    zones.loc[status.eq("SUSPENDED")] = "SUSPENDED"
-    zones.loc[status.eq("CHURNED")] = "CHURNED"
-
-    scored = status.eq("ACTIVE") & probability.notna()
-    positions = np.flatnonzero(scored.to_numpy())
-    if len(positions):
-        ranks = probability.iloc[positions].rank(
-            method="first",
-            ascending=False,
-        ).to_numpy()
-        red_limit = math.ceil(len(positions) * 0.10)
-        amber_limit = math.ceil(len(positions) * 0.30)
-        zones.iloc[positions] = np.where(
-            ranks <= red_limit,
-            "RED",
-            np.where(ranks <= amber_limit, "AMBER", "GREEN"),
-        )
-    result["zone"] = zones
-    return result
 
 
 @st.cache_data(ttl=CACHE_SECONDS, show_spinner=False)

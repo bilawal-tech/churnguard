@@ -7,9 +7,10 @@ uplift, and team-summary helpers live in `ui/data.py`; each page is under
 `ui/views/`.
 
 Customer zones are recalculated from scored ACTIVE customers' churn
-probabilities dated 2026-07-28: the highest 10% are RED, the next 20% AMBER,
-and the rest GREEN. Suspended, churned, and unscored customers retain their
-status-based zones. Missing outputs display “Data not available yet”.
+probabilities, using the score date stored in `churn_scores.parquet`: the
+highest 10% are RED, the next 20% AMBER, and the rest GREEN. Suspended,
+churned, and unscored customers retain their status-based zones. Missing
+outputs display “Data not available yet”.
 
 Start the API in terminal 1:
 
