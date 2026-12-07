@@ -9,12 +9,19 @@ from typing import Any
 import pandas as pd
 from pandas.api import types as ptypes
 
-PARQUET_FILES = (
+TOWER_PARQUET_FILES = (
     "tower_status.parquet",
     "tower_alerts_combined.parquet",
     "tower_alert_report.parquet",
     "tower_alert_impact.parquet",
 )
+CUSTOMER_PARQUET_FILES = (
+    "customer_overview.parquet",
+    "churn_scores.parquet",
+    "customer_daily_30d.parquet",
+    "customer_journey.parquet",
+)
+PARQUET_FILES = TOWER_PARQUET_FILES + CUSTOMER_PARQUET_FILES
 
 
 def backup_dir(data_dir: Path) -> Path:
@@ -50,14 +57,19 @@ def _copy_path(source: Path, destination: Path) -> None:
         shutil.copy2(source, destination)
 
 
-def ensure_backup(data_dir: Path) -> Path:
+def ensure_backup(
+    data_dir: Path,
+    required_files: tuple[str, ...] = TOWER_PARQUET_FILES,
+) -> Path:
     destination_dir = backup_dir(data_dir)
     destination_dir.mkdir(parents=True, exist_ok=True)
     for filename in PARQUET_FILES:
         source = parquet_path(data_dir, filename)
         destination = destination_dir / filename
         if not source.exists():
-            raise FileNotFoundError(f"Required parquet data not found: {source}")
+            if filename in required_files:
+                raise FileNotFoundError(f"Required parquet data not found: {source}")
+            continue
         if not destination.exists():
             _copy_path(source, destination)
     return destination_dir
@@ -160,6 +172,27 @@ def write_state(data_dir: Path, tower_id: str, alert_id: str) -> None:
             "alert_id": alert_id,
             "alert_ids": [item["alert_id"] for item in ordered],
             "towers": ordered,
+        }
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w", encoding="utf-8") as file:
+        json.dump(state, file, indent=2)
+        file.write("\n")
+    temporary.replace(path)
+
+
+def write_customer_state(data_dir: Path, customer_id: str, silent_days: int) -> None:
+    path = state_path(data_dir)
+    state = read_state(data_dir)
+    customer_ids = list(dict.fromkeys(state.get("customer_ids", [])))
+    if customer_id not in customer_ids:
+        customer_ids.append(customer_id)
+    state.update(
+        {
+            "customer_id": customer_id,
+            "customer_ids": customer_ids,
+            "silent_days": silent_days,
         }
     )
     path.parent.mkdir(parents=True, exist_ok=True)

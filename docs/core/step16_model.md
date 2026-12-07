@@ -25,7 +25,9 @@ Two evaluations are reported separately:
   top-10% precision 17.7%, and top-10% recall 16.5%.
 
 HistGradientBoosting is selected using random-split ROC-AUC, then refit on all
-labelled rows. Calibration on the random split: Brier score 0.09214, average
+labelled rows. The refitted pipeline and its ordered feature list are saved to
+`data/models/churn_model.joblib` for customer what-if scoring. Calibration on
+the random split: Brier score 0.09214, average
 predicted churn rate 0.10808, actual churn rate 0.10479. On the temporal
 holdout: Brier score 0.09335, average predicted churn rate 0.10661, actual
 churn rate 0.10719.

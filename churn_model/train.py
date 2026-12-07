@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+import joblib
 import numpy as np
 import pandas as pd
 from pandas.api.types import is_numeric_dtype
@@ -35,6 +36,7 @@ TEST_SIZE = 0.2
 THRESHOLD = 0.5
 TOP_CUSTOMER_FRACTION = 0.1
 TOP_FEATURE_COUNT = 15
+MODEL_OUTPUT_PATH = Path("data/models/churn_model.joblib")
 LOGISTIC_MAX_ITER = 1_000
 HIST_GRADIENT_MAX_DEPTH = 3
 HIST_GRADIENT_LEARNING_RATE = 0.05
@@ -61,6 +63,18 @@ def _feature_columns(features: pd.DataFrame) -> list[str]:
     if not columns:
         raise ValueError("Gold input contains no model features")
     return columns
+
+
+def _save_model_artifact(
+    model: Pipeline,
+    feature_columns: list[str],
+    path: Path,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(
+        {"model": model, "feature_columns": feature_columns},
+        path,
+    )
 
 
 def _make_pipeline(
@@ -357,6 +371,8 @@ def fit_churn_models(
     )
     return {
         "selected_model": selected_name,
+        "fitted_model": selected_model,
+        "feature_columns": feature_columns,
         "models": model_metrics,
         "temporal_holdout": {
             "train_cutoffs": [
@@ -398,6 +414,12 @@ def main() -> None:
     scoring_frame = pd.read_parquet(scoring_path)
 
     result = fit_churn_models(frame, scoring_frame)
+    _save_model_artifact(
+        result["fitted_model"],
+        result["feature_columns"],
+        root / MODEL_OUTPUT_PATH,
+    )
+
     output_dir.mkdir(parents=True, exist_ok=True)
     result["scores"].to_parquet(
         output_dir / "churn_scores.parquet",
