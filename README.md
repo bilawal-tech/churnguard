@@ -386,6 +386,7 @@ DOWN lasts 3 to 12 hours. Load is the band's real traffic (`active_users` from u
 
 - **Masters vs. events:** `ingestion/masters_uploader.py` compresses `tower_master`, `packages_master`, and `field_teams_master` into `s3://churnguard-data-bilawal/raw/masters/<master>/snapshot_date=YYYY-MM-DD/<master>.jsonl.gz`.
 - **At-least-once S3 consumer:** `ingestion/consumer.py` consumes all 9 Kafka topics (54 partitions), groups records into micro-batches (`batch_records=50000`, `batch_seconds=15` for full backfill; `batch_records=5000`, `batch_seconds=60` default), writes gzip-compressed NDJSON files partitioned by topic and PKT event date (the date part of event_time) (`raw/events/<topic>/dt=YYYY-MM-DD/batch_<utc>_<uuid8>.jsonl.gz`, plus `raw/dlq/dt=YYYY-MM-DD/` for unparseable payloads), and calls `consumer.commit()` only after every S3 `put_object` call succeeds. Full 180-day backfill completed with **17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id)** and **0 DLQ** records. Full details: `docs/core/step12_s3_bronze.md`.
+- **Parquet upload layout:** `raw/` is the existing Bronze area; `ingestion/medallion_uploader.py` maps local `data/silver/`, `data/gold/`, `data/models/`, and `data/ui/` to `cleansed/`, `curated/`, `models/`, and `ui/`, preserving relative Parquet paths.
 
 ## Silver model (Step 14)
 
@@ -747,6 +748,7 @@ The profile shares, persona tables and usage constants live in code (`simulator/
 - `docs/core/step23_ui.md`: role-based Streamlit UI and customer/analytics pages
 - `docs/core/step24_ui_customers.md`: customer and analytics UI details
 - `docs/core/step25_demo.md`: tower alert demo workflow
+- `docs/core/step28_s3_medallion.md`: upload local Silver, Gold, model and UI Parquet files to S3
 - `docs/medallion/silver_layer.md`: Silver layer documentation
 - `docs/medallion/`: Bronze and Silver layer documentation
 - `docs/master/`: master-data summary and data flow
