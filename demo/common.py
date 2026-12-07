@@ -20,6 +20,7 @@ CUSTOMER_PARQUET_FILES = (
     "churn_scores.parquet",
     "customer_daily_30d.parquet",
     "customer_journey.parquet",
+    "customer_offers.parquet",
 )
 PARQUET_FILES = TOWER_PARQUET_FILES + CUSTOMER_PARQUET_FILES
 
@@ -182,19 +183,20 @@ def write_state(data_dir: Path, tower_id: str, alert_id: str) -> None:
     temporary.replace(path)
 
 
-def write_customer_state(data_dir: Path, customer_id: str, silent_days: int) -> None:
+def write_customer_state(
+    data_dir: Path,
+    customer_id: str,
+    silent_days: int | None = None,
+) -> None:
     path = state_path(data_dir)
     state = read_state(data_dir)
     customer_ids = list(dict.fromkeys(state.get("customer_ids", [])))
     if customer_id not in customer_ids:
         customer_ids.append(customer_id)
-    state.update(
-        {
-            "customer_id": customer_id,
-            "customer_ids": customer_ids,
-            "silent_days": silent_days,
-        }
-    )
+    state["customer_id"] = customer_id
+    state["customer_ids"] = customer_ids
+    if silent_days is not None:
+        state["silent_days"] = silent_days
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     with temporary.open("w", encoding="utf-8") as file:
