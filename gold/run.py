@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import date, timedelta
 from functools import reduce
 
 from pyspark.sql import functions as F
@@ -13,6 +14,7 @@ from gold.labels import (
     build_churn_labels,
 )
 from gold.settings import SCORING_CUTOFF_DATE, load_gold_settings
+from silver.common import read_silver_table
 from silver.spark_session import build_spark
 
 
@@ -23,13 +25,17 @@ def main() -> None:
         action="store_true",
         help="Build active-customer features for the scoring cutoff",
     )
+    parser.add_argument("--scoring-date", default=SCORING_CUTOFF_DATE)
     args = parser.parse_args()
+    try:
+        scoring_date = date.fromisoformat(args.scoring_date).isoformat()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     settings = load_gold_settings()
     spark = build_spark("ChurnGuard-Gold", settings.silver_settings)
     try:
-        silver = settings.silver_dir
-        read = lambda table: spark.read.parquet(str(silver / table))
+        read = lambda table: read_silver_table(spark, settings.silver_settings, table)
         history = read("customer_status_history")
         dim_customer = read("dim_customer")
         profile_events = read("profile_events")
@@ -42,7 +48,7 @@ def main() -> None:
         fact_tower_metrics = read("fact_tower_metrics")
 
         if args.scoring:
-            active = active_customers_at_cutoff(history, SCORING_CUTOFF_DATE)
+            active = active_customers_at_cutoff(history, scoring_date)
             scoring = build_churn_features(
                 active_customers=active,
                 dim_customer=dim_customer,
@@ -54,7 +60,7 @@ def main() -> None:
                 fact_offer_events=fact_offer_events,
                 outages=outages,
                 fact_tower_metrics=fact_tower_metrics,
-                cutoff_date=SCORING_CUTOFF_DATE,
+                cutoff_date=scoring_date,
             )
             output = settings.gold_dir / "churn_scoring"
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -62,8 +68,20 @@ def main() -> None:
             print(f"Wrote {scoring.count()} active scoring rows to {output}")
             return
 
+        max_date = read("fact_usage").agg(F.max("event_date")).first()[0]
+        latest_label_date = (
+            date.fromisoformat(str(max_date)[:10]) - timedelta(days=LABEL_WINDOW_DAYS)
+        )
+        cutoff_dates = list(CUTOFF_DATES)
+        next_cutoff = date.fromisoformat(CUTOFF_DATES[-1]) + timedelta(days=14)
+        while next_cutoff <= latest_label_date:
+            cutoff_dates.append(next_cutoff.isoformat())
+            next_cutoff += timedelta(days=14)
+
         cutoff_tables = []
-        for cutoff_date in CUTOFF_DATES:
+        for cutoff_date in cutoff_dates:
+            if date.fromisoformat(cutoff_date) > latest_label_date:
+                continue
             active = active_customers_at_cutoff(history, cutoff_date)
             features = build_churn_features(
                 active_customers=active,

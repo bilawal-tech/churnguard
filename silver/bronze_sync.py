@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import boto3
@@ -36,13 +38,30 @@ def list_bronze_objects(
     settings: SilverSettings,
     topics: tuple[str, ...] = EVENT_TOPICS,
     masters: tuple[str, ...] = MASTER_TABLES,
+    since_date: str | None = None,
 ) -> list[SyncItem]:
     items: list[SyncItem] = []
     paginator = s3_client.get_paginator("list_objects_v2")
     raw_prefix = settings.s3_raw_prefix
 
-    prefixes: list[str] = [f"{raw_prefix}/events/{t}/" for t in topics]
-    prefixes.extend(f"{raw_prefix}/masters/{m}/" for m in masters)
+    if since_date is None:
+        prefixes: list[str] = [f"{raw_prefix}/events/{t}/" for t in topics]
+        prefixes.extend(f"{raw_prefix}/masters/{m}/" for m in masters)
+    else:
+        since = date.fromisoformat(since_date)
+        prefixes = []
+        for topic in topics:
+            topic_prefix = f"{raw_prefix}/events/{topic}/"
+            for page in paginator.paginate(
+                Bucket=settings.s3_bucket,
+                Prefix=topic_prefix,
+                Delimiter="/",
+            ):
+                for common_prefix in page.get("CommonPrefixes", []):
+                    prefix = common_prefix["Prefix"]
+                    match = re.search(r"/dt=(\d{4}-\d{2}-\d{2})/$", prefix)
+                    if match and date.fromisoformat(match.group(1)) >= since:
+                        prefixes.append(prefix)
 
     for prefix in prefixes:
         for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=prefix):
@@ -82,11 +101,18 @@ def sync_bronze(
     masters: tuple[str, ...] = MASTER_TABLES,
     workers: int = 8,
     s3_client=None,
+    since_date: str | None = None,
 ) -> SyncSummary:
     cfg = settings or load_silver_settings()
     client = s3_client or boto3.client("s3", region_name=cfg.s3_region)
 
-    items = list_bronze_objects(client, cfg, topics=topics, masters=masters)
+    items = list_bronze_objects(
+        client,
+        cfg,
+        topics=topics,
+        masters=masters,
+        since_date=since_date,
+    )
     skipped = 0
     downloaded = 0
     downloaded_bytes = 0
@@ -123,10 +149,20 @@ def main() -> None:
     parser.add_argument("--config", default="config/config.yaml")
     parser.add_argument("--bronze-dir", default=None)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--since-date")
     args = parser.parse_args()
+    if args.since_date:
+        try:
+            args.since_date = date.fromisoformat(args.since_date).isoformat()
+        except ValueError as exc:
+            parser.error(str(exc))
 
     cfg = load_silver_settings(config_path=args.config, bronze_dir=args.bronze_dir)
-    summary = sync_bronze(settings=cfg, workers=args.workers)
+    summary = sync_bronze(
+        settings=cfg,
+        workers=args.workers,
+        since_date=args.since_date,
+    )
     print(
         f"DONE: total={summary.total_files}, downloaded={summary.downloaded_files}, "
         f"skipped={summary.skipped_files}, downloaded_mb={summary.downloaded_bytes / 1024**2:.2f}"

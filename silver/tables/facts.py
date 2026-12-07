@@ -3,7 +3,13 @@ from __future__ import annotations
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
-from silver.common import EXPECTED_DISTINCT, clean_events, flag_known, write_table
+from silver.common import (
+    EXPECTED_DISTINCT,
+    clean_events,
+    flag_known,
+    read_silver_table,
+    write_table,
+)
 from silver.schemas import OFFER_EVENTS_BRONZE, PACKAGE_EVENTS_BRONZE, RECHARGE_EVENTS_BRONZE
 from silver.settings import SilverSettings
 
@@ -109,27 +115,72 @@ def build_offers(of: DataFrame) -> DataFrame:
     return g.withColumn("final_action", final).drop("_held", "_acc", "_exp")
 
 
-def build_facts(spark: SparkSession, settings: SilverSettings) -> dict[str, dict]:
+def build_facts(
+    spark: SparkSession,
+    settings: SilverSettings,
+    since_date: str | None = None,
+    max_event_date: str | None = None,
+) -> dict[str, dict]:
     sd = settings.silver_dir
     dim_c = spark.read.parquet(str(sd / "dim_customer"))
     dim_p = spark.read.parquet(str(sd / "dim_package"))
     out: dict[str, dict] = {}
 
-    df, st = clean_events(spark, settings, "recharge_events", RECHARGE_EVENTS_BRONZE, recharge_reject_reason())
+    partition_by = "event_date" if since_date is not None else None
+    df, st = clean_events(
+        spark,
+        settings,
+        "recharge_events",
+        RECHARGE_EVENTS_BRONZE,
+        recharge_reject_reason(),
+        since_date=since_date,
+        max_event_date=max_event_date,
+    )
     df = flag_known(df.withColumn("event_date", F.to_date("event_time")), dim_c, "customer_id", "customer_known")
-    out["fact_recharge"] = write_table(df, settings, "fact_recharge", st, EXPECTED_DISTINCT["recharge_events"])
+    out["fact_recharge"] = write_table(
+        df, settings, "fact_recharge", st,
+        EXPECTED_DISTINCT["recharge_events"],
+        partition_by=partition_by,
+        incremental_since_date=since_date,
+    )
 
-    df, st = clean_events(spark, settings, "package_events", PACKAGE_EVENTS_BRONZE, package_reject_reason())
+    df, st = clean_events(
+        spark,
+        settings,
+        "package_events",
+        PACKAGE_EVENTS_BRONZE,
+        package_reject_reason(),
+        since_date=since_date,
+        max_event_date=max_event_date,
+    )
     df = df.withColumn("event_date", F.to_date("event_time"))
     df = flag_known(impute_package(df, dim_p), dim_c, "customer_id", "customer_known")
-    out["fact_package_events"] = write_table(df, settings, "fact_package_events", st, EXPECTED_DISTINCT["package_events"])
-    pk = spark.read.parquet(str(sd / "fact_package_events"))
+    out["fact_package_events"] = write_table(
+        df, settings, "fact_package_events", st,
+        EXPECTED_DISTINCT["package_events"],
+        partition_by=partition_by,
+        incremental_since_date=since_date,
+    )
+    pk = read_silver_table(spark, settings, "fact_package_events")
     out["subscriptions"] = write_table(build_subscriptions(pk), settings, "subscriptions", {"started": st["started"]})
 
-    df, st = clean_events(spark, settings, "offer_events", OFFER_EVENTS_BRONZE, offer_reject_reason())
+    df, st = clean_events(
+        spark,
+        settings,
+        "offer_events",
+        OFFER_EVENTS_BRONZE,
+        offer_reject_reason(),
+        since_date=since_date,
+        max_event_date=max_event_date,
+    )
     df = df.withColumn("event_date", F.to_date("event_time"))
     df = flag_known(impute_offers(df), dim_c, "customer_id", "customer_known")
-    out["fact_offer_events"] = write_table(df, settings, "fact_offer_events", st, EXPECTED_DISTINCT["offer_events"])
-    of = spark.read.parquet(str(sd / "fact_offer_events"))
+    out["fact_offer_events"] = write_table(
+        df, settings, "fact_offer_events", st,
+        EXPECTED_DISTINCT["offer_events"],
+        partition_by=partition_by,
+        incremental_since_date=since_date,
+    )
+    of = read_silver_table(spark, settings, "fact_offer_events")
     out["offers"] = write_table(build_offers(of), settings, "offers", {"started": st["started"]})
     return out

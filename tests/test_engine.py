@@ -65,3 +65,24 @@ def test_live_waits_between_bands(tmp_path):
         live=True, stop_after=2
     )
     assert waits == [3.0, 3.0]
+
+
+def test_live_seconds_per_day_controls_band_clock_and_target_index(tmp_path):
+    cfg = copy.deepcopy(CFG)
+    cfg["history_days"] = 0
+    waits = []
+    state = StateStore(tmp_path / "live.db")
+
+    final_index = Simulator(
+        cfg,
+        state,
+        tmp_path / "live",
+        sleep=waits.append,
+    ).run(
+        live=True,
+        seconds_per_day=600,
+        stop_at_index=4,
+    )
+
+    assert final_index == 4
+    assert waits == [150.0] * 4

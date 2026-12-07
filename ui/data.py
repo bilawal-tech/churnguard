@@ -12,7 +12,7 @@ from ui.settings import PARQUET_FILES, UI_DATA_DIR
 from ui.zones import rank_zone
 
 TOWER_STATUSES = ("WORKING", "ALERT_LOW", "ALERT_MEDIUM", "ALERT_HIGH", "DOWN")
-CACHE_SECONDS = 300
+CACHE_SECONDS = 60
 
 
 @st.cache_data(ttl=CACHE_SECONDS, show_spinner=False)

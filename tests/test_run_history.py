@@ -79,3 +79,16 @@ def test_reset_recreates_identical_deterministic_output(tmp_path):
         for topic in TOPICS
     }
     assert second == first
+
+
+def test_live_mode_rejects_reset_before_touching_state(tmp_path):
+    with pytest.raises(SystemExit):
+        main(
+            run_args(
+                tmp_path / "raw",
+                tmp_path / "state" / "sim.db",
+                "--live",
+                "--reset",
+            )
+        )
+    assert not (tmp_path / "state" / "sim.db").exists()

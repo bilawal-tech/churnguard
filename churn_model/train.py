@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import argparse
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +77,17 @@ def _save_model_artifact(
         {"model": model, "feature_columns": feature_columns},
         path,
     )
+
+
+def _score_from_artifact(
+    scoring_frame: pd.DataFrame,
+    artifact_path: Path,
+    scoring_date: str,
+) -> pd.DataFrame:
+    artifact = joblib.load(artifact_path)
+    model = artifact["model"]
+    feature_columns = artifact["feature_columns"]
+    return _score_customers(model, scoring_frame, feature_columns, scoring_date)
 
 
 def _make_pipeline(
@@ -405,26 +418,48 @@ def fit_churn_models(
     }
 
 
-def main() -> None:
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description="Train or score the churn model")
+    parser.add_argument("--score-only", action="store_true")
+    parser.add_argument("--scoring-date", default=SCORING_CUTOFF_DATE)
+    args = parser.parse_args(argv)
+    try:
+        scoring_date = pd.Timestamp(args.scoring_date).date().isoformat()
+    except (TypeError, ValueError) as exc:
+        parser.error(str(exc))
+
     root = Path.cwd()
     input_path = root / "data" / "gold" / "churn_features"
     scoring_path = root / "data" / "gold" / "churn_scoring"
     output_dir = root / "data" / "ui"
-    frame = pd.read_parquet(input_path)
     scoring_frame = pd.read_parquet(scoring_path)
 
-    result = fit_churn_models(frame, scoring_frame)
-    _save_model_artifact(
-        result["fitted_model"],
-        result["feature_columns"],
-        root / MODEL_OUTPUT_PATH,
-    )
+    if args.score_only:
+        model_path = root / MODEL_OUTPUT_PATH
+        if not model_path.is_file():
+            raise FileNotFoundError(f"Trained model artifact not found: {model_path}")
+        scores = _score_from_artifact(scoring_frame, model_path, scoring_date)
+    else:
+        frame = pd.read_parquet(input_path)
+        result = fit_churn_models(frame, scoring_frame)
+        _save_model_artifact(
+            result["fitted_model"],
+            result["feature_columns"],
+            root / MODEL_OUTPUT_PATH,
+        )
+        scores = result["scores"]
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    result["scores"].to_parquet(
+    from live.atomic import write_parquet_atomic
+
+    write_parquet_atomic(
+        scores,
         output_dir / "churn_scores.parquet",
         index=False,
     )
+    if args.score_only:
+        print(f"Scored {len(scores)} customers as of {scoring_date}")
+        return
     result["feature_importance"].to_csv(
         output_dir / "churn_feature_importance.csv",
         index=False,

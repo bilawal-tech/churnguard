@@ -3,7 +3,12 @@ from __future__ import annotations
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from silver.common import EXPECTED_DISTINCT, clean_events, flag_known, write_table
+from silver.common import (
+    EXPECTED_DISTINCT,
+    clean_events,
+    flag_known,
+    write_table,
+)
 from silver.schemas import USAGE_EVENTS_BRONZE
 from silver.settings import SilverSettings
 
@@ -42,13 +47,34 @@ def derive_usage(df: DataFrame) -> DataFrame:
     )
 
 
-def build_usage(spark: SparkSession, settings: SilverSettings) -> dict[str, dict]:
+def build_usage(
+    spark: SparkSession,
+    settings: SilverSettings,
+    since_date: str | None = None,
+    max_event_date: str | None = None,
+) -> dict[str, dict]:
     dim_c = spark.read.parquet(str(settings.silver_dir / "dim_customer"))
     dim_t = spark.read.parquet(str(settings.silver_dir / "dim_tower"))
-    df, stats = clean_events(spark, settings, "usage_events", USAGE_EVENTS_BRONZE, usage_reject_reason())
+    df, stats = clean_events(
+        spark,
+        settings,
+        "usage_events",
+        USAGE_EVENTS_BRONZE,
+        usage_reject_reason(),
+        since_date=since_date,
+        max_event_date=max_event_date,
+    )
     df = df.withColumn("event_date", F.to_date("event_time"))
     df = derive_usage(df)
     df = flag_known(df, dim_c, "customer_id", "customer_known")
     df = flag_known(df, dim_t, "tower_id", "tower_known")
-    dq = write_table(df, settings, "fact_usage", stats, EXPECTED_DISTINCT["usage_events"], partition_by="event_date")
+    dq = write_table(
+        df,
+        settings,
+        "fact_usage",
+        stats,
+        EXPECTED_DISTINCT["usage_events"],
+        partition_by="event_date",
+        incremental_since_date=since_date,
+    )
     return {"fact_usage": dq}

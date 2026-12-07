@@ -172,6 +172,7 @@ class S3BronzeConsumer:
         batch_records: int | None = None,
         batch_seconds: float | None = None,
         idle_timeout_ms: int = 1000,
+        follow: bool = False,
     ) -> dict[str, int]:
         record_limit = (
             batch_records
@@ -189,6 +190,8 @@ class S3BronzeConsumer:
             raise ValueError("batch_seconds must be greater than 0")
         if idle_timeout_ms < 0:
             raise ValueError("idle_timeout_ms cannot be negative")
+        if follow and idle_timeout_ms == 0:
+            raise ValueError("follow mode requires a positive poll interval")
         if max_batches is not None and max_batches < 0:
             raise ValueError("max_batches cannot be negative")
 
@@ -220,7 +223,7 @@ class S3BronzeConsumer:
                     last_activity = time.monotonic()
 
             if not messages:
-                if time.monotonic() - last_activity >= idle_seconds:
+                if not follow and time.monotonic() - last_activity >= idle_seconds:
                     break
                 continue
 
@@ -246,7 +249,12 @@ def main(argv=None):
     parser.add_argument("--batch-records", type=int)
     parser.add_argument("--batch-seconds", type=float)
     parser.add_argument("--idle-timeout-ms", type=int, default=1000)
+    parser.add_argument("--follow", action="store_true")
+    parser.add_argument("--poll-seconds", type=float, default=1.0)
     args = parser.parse_args(argv)
+
+    if args.follow and args.poll_seconds <= 0:
+        parser.error("--poll-seconds must be greater than 0")
 
     settings = load_ingestion_settings(args.config)
     consumer = S3BronzeConsumer(settings)
@@ -255,8 +263,16 @@ def main(argv=None):
             max_batches=args.max_batches,
             batch_records=args.batch_records,
             batch_seconds=args.batch_seconds,
-            idle_timeout_ms=args.idle_timeout_ms,
+            idle_timeout_ms=(
+                max(1, round(args.poll_seconds * 1000))
+                if args.follow
+                else args.idle_timeout_ms
+            ),
+            follow=args.follow,
         )
+    except KeyboardInterrupt:
+        print("Consumer stopped; committed batches are checkpointed in Kafka.")
+        return 130
     finally:
         consumer.close()
     print(

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import argparse
 import json
+from datetime import date, datetime, time as datetime_time, timedelta
+import joblib
 from pathlib import Path
 from typing import Iterable
 
@@ -14,8 +17,12 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.ensemble import HistGradientBoostingClassifier
 
+from live.atomic import write_parquet_atomic
+from live.io import read_silver_parquet, silver_table_paths
+
 SILVER_DIR = Path("data/silver")
 UI_DIR = Path("data/ui")
+MODEL_OUTPUT_PATH = Path("data/models/tower_model.joblib")
 
 TRAIN_DAYS = 120
 TEST_DAYS = 60
@@ -81,6 +88,7 @@ def make_dataset(
     outages: pd.DataFrame,
     towers: pd.DataFrame,
     usage: pd.DataFrame,
+    scoring: bool = False,
 ) -> pd.DataFrame:
     _require_columns(
         metrics,
@@ -181,9 +189,12 @@ def make_dataset(
 
         for band_end in band_ends:
             band_end = pd.Timestamp(band_end)
-            if band_end + pd.Timedelta(hours=OUTAGE_WINDOW_HOURS) > data_end:
+            if (
+                not scoring
+                and band_end + pd.Timedelta(hours=OUTAGE_WINDOW_HOURS) > data_end
+            ):
                 continue
-            if band_end in active_band_ends:
+            if not scoring and band_end in active_band_ends:
                 continue
 
             if len(outage_starts):
@@ -198,7 +209,7 @@ def make_dataset(
                 upcoming_count = upper - lower
             else:
                 upcoming_count = 0
-            label = int(upcoming_count > 0)
+            label = 0 if scoring else int(upcoming_count > 0)
 
             end_index = int(metric_times.searchsorted(band_end, side="left"))
             through = tower_metrics.iloc[:end_index]
@@ -701,7 +712,12 @@ def module_a_comparison(
 def _read_usage_window(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
     import pyarrow.dataset as ds
 
-    dataset = ds.dataset(str(SILVER_DIR / "fact_usage"), format="parquet", partitioning="hive")
+    paths = silver_table_paths(SILVER_DIR, "fact_usage")
+    dataset = ds.dataset(
+        [str(path) for path in paths],
+        format="parquet",
+        partitioning="hive",
+    )
     table = dataset.to_table(
         columns=["tower_id", "event_date", "band", "dropped_calls"],
         filter=(
@@ -712,9 +728,27 @@ def _read_usage_window(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
     return table.to_pandas()
 
 
-def main() -> None:
-    metrics = pd.read_parquet(
-        SILVER_DIR / "fact_tower_metrics",
+def _save_model(model, model_name: str, feature_columns: list[str]) -> None:
+    MODEL_OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(
+        {
+            "model": model,
+            "model_name": model_name,
+            "feature_columns": feature_columns,
+        },
+        MODEL_OUTPUT_PATH,
+    )
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description="Train or score tower outage risk")
+    parser.add_argument("--score-only", action="store_true")
+    parser.add_argument("--as-of-date")
+    args = parser.parse_args(argv)
+    requested_date = date.fromisoformat(args.as_of_date) if args.as_of_date else None
+    metrics = read_silver_parquet(
+        SILVER_DIR,
+        "fact_tower_metrics",
         columns=[
             "tower_id",
             "event_date",
@@ -725,8 +759,9 @@ def main() -> None:
             "active_users",
         ],
     )
-    outages = pd.read_parquet(
-        SILVER_DIR / "outages",
+    outages = read_silver_parquet(
+        SILVER_DIR,
+        "outages",
         columns=["outage_id", "tower_id", "start_time", "end_time", "cause"],
     )
     towers = pd.read_parquet(
@@ -741,32 +776,92 @@ def main() -> None:
     outages["start_time"] = outages["start_time"].apply(_pkt)
     outages["end_time"] = outages["end_time"].apply(_pkt)
 
+    if requested_date is not None:
+        as_of_end = pd.Timestamp(
+            datetime.combine(requested_date, datetime_time.max)
+        )
+        metrics = metrics.loc[metrics["event_time"] <= as_of_end].copy()
+        usage_end = pd.Timestamp(requested_date)
+    else:
+        usage_end = metrics["event_time"].max().normalize()
+
     usage_start = metrics["event_time"].min().normalize() - pd.Timedelta(days=30)
-    usage_end = metrics["event_time"].max().normalize()
     usage = _read_usage_window(usage_start, usage_end)
 
-    dataset = make_dataset(metrics, outages, towers, usage)
-    train, test = time_split(dataset)
-    model, model_name, selected_scores, alternate_scores = train_and_score(train, test)
-    del model
-    del alternate_scores
+    if args.score_only:
+        model_path = Path.cwd() / MODEL_OUTPUT_PATH
+        if not model_path.is_file():
+            raise FileNotFoundError(f"Trained tower model not found: {model_path}")
+        artifact = joblib.load(model_path)
+        model = artifact["model"]
+        feature_columns = artifact["feature_columns"]
+        if requested_date is not None:
+            as_of_end = pd.Timestamp(
+                datetime.combine(requested_date, datetime_time.max)
+            )
+            outages = outages.loc[outages["start_time"] <= as_of_end].copy()
+            outages.loc[
+                outages["end_time"] > as_of_end,
+                "end_time",
+            ] = pd.NaT
+            usage = usage.loc[
+                pd.to_datetime(usage["event_date"]).dt.date <= requested_date
+            ]
+        dataset = make_dataset(metrics, outages, towers, usage, scoring=True)
+        if dataset.empty:
+            raise ValueError("No tower feature rows available for score-only mode")
+        selected_scores = model.predict_proba(dataset[feature_columns])[:, 1]
+        as_of_date = (
+            pd.Timestamp(requested_date)
+            if requested_date is not None
+            else dataset["band_end_time"].max()
+        )
+        tower_risk_ml = build_current_ml_risk(
+            dataset,
+            selected_scores,
+            as_of_date,
+        )
+        evaluation = {
+            "mode": "score_only",
+            "scoring_date": as_of_date.date().isoformat(),
+            "scoring_rows": len(dataset),
+            "model": artifact["model_name"],
+        }
+        model_name = artifact["model_name"]
+    else:
+        dataset = make_dataset(metrics, outages, towers, usage)
+        train, test = time_split(dataset)
+        model, model_name, selected_scores, alternate_scores = train_and_score(
+            train, test
+        )
+        del alternate_scores
+        _save_model(
+            model,
+            model_name,
+            NUMERIC_FEATURES if model_name == "hist_gradient_boosting" else FEATURE_COLUMNS,
+        )
 
-    evaluation = evaluate_model(train, test, selected_scores, outages)
-    evaluation["model"] = model_name
-    evaluation.update(
-        module_a_comparison(history, outages, test, selected_scores)
-    )
+        evaluation = evaluate_model(train, test, selected_scores, outages)
+        evaluation["model"] = model_name
+        evaluation.update(
+            module_a_comparison(history, outages, test, selected_scores)
+        )
+        as_of_date = test["band_end_time"].max()
+        tower_risk_ml = build_current_ml_risk(test, selected_scores, as_of_date)
 
-    as_of_date = test["band_end_time"].max()
-    tower_risk_ml = build_current_ml_risk(test, selected_scores, as_of_date)
     tower_alerts_combined = build_combined_risk(
         tower_risk_a,
         tower_risk_ml,
     )
 
     UI_DIR.mkdir(parents=True, exist_ok=True)
-    tower_risk_ml.to_parquet(UI_DIR / "tower_risk_ml.parquet", index=False)
-    tower_alerts_combined.to_parquet(
+    write_parquet_atomic(
+        tower_risk_ml,
+        UI_DIR / "tower_risk_ml.parquet",
+        index=False,
+    )
+    write_parquet_atomic(
+        tower_alerts_combined,
         UI_DIR / "tower_alerts_combined.parquet",
         index=False,
     )

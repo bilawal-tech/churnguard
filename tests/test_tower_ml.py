@@ -6,6 +6,7 @@ import pytest
 pytest.importorskip("sklearn")
 
 from tower_ml.train import (
+    _save_model,
     make_dataset,
     make_time_split,
 )
@@ -304,3 +305,27 @@ def test_time_split_has_gap_and_no_leakage():
     test_start = pd.to_datetime(test["band_end_time"]).min().normalize()
     assert train_end < test_start
     assert (test_start - train_end).days >= 2
+
+
+def test_tower_model_artifact_saves_fitted_model_for_score_only(tmp_path, monkeypatch):
+    import joblib
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+    from tower_ml import train
+
+    features = pd.DataFrame({name: [0.0, 1.0, 2.0, 3.0] for name in train.NUMERIC_FEATURES})
+    model = Pipeline(
+        [
+            ("model", LogisticRegression()),
+        ]
+    )
+    model.fit(features, [0, 0, 1, 1])
+    path = tmp_path / "tower_model.joblib"
+    monkeypatch.setattr(train, "MODEL_OUTPUT_PATH", path)
+
+    _save_model(model, "hist_gradient_boosting", train.NUMERIC_FEATURES)
+
+    artifact = joblib.load(path)
+    assert artifact["model_name"] == "hist_gradient_boosting"
+    assert artifact["feature_columns"] == train.NUMERIC_FEATURES
+    assert artifact["model"].predict_proba(features).shape == (4, 2)

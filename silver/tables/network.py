@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+from datetime import date
+
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
-from silver.common import EXPECTED_DISTINCT, clean_events, flag_known, write_table
+from silver.common import (
+    EXPECTED_DISTINCT,
+    clean_events,
+    flag_known,
+    read_silver_table,
+    write_table,
+)
 from silver.schemas import NETWORK_EVENTS_BRONZE, TOWER_METRICS_EVENTS_BRONZE
 from silver.settings import SIM_START_DATE, SilverSettings
 
@@ -81,24 +89,74 @@ def build_tower_grid(
     )
 
 
-def build_network(spark: SparkSession, settings: SilverSettings) -> dict[str, dict]:
+def build_network(
+    spark: SparkSession,
+    settings: SilverSettings,
+    since_date: str | None = None,
+    max_event_date: str | None = None,
+) -> dict[str, dict]:
     sd = settings.silver_dir
     dim_t = spark.read.parquet(str(sd / "dim_tower"))
     out: dict[str, dict] = {}
 
-    df, st = clean_events(spark, settings, "network_events", NETWORK_EVENTS_BRONZE, network_reject_reason())
+    df, st = clean_events(
+        spark,
+        settings,
+        "network_events",
+        NETWORK_EVENTS_BRONZE,
+        network_reject_reason(),
+        since_date=since_date,
+        max_event_date=max_event_date,
+    )
     df = impute_cause(df.withColumn("event_date", F.to_date("event_time")))
     df = flag_known(df, dim_t, "tower_id", "tower_known")
-    out["fact_network_events"] = write_table(df, settings, "fact_network_events", st, EXPECTED_DISTINCT["network_events"])
-    net = spark.read.parquet(str(sd / "fact_network_events"))
+    out["fact_network_events"] = write_table(
+        df,
+        settings,
+        "fact_network_events",
+        st,
+        EXPECTED_DISTINCT["network_events"],
+        partition_by="event_date" if since_date is not None else None,
+        incremental_since_date=since_date,
+    )
+    net = read_silver_table(spark, settings, "fact_network_events")
     out["outages"] = write_table(build_outages(net), settings, "outages", {"started": st["started"]})
 
-    df, st = clean_events(spark, settings, "tower_metrics_events", TOWER_METRICS_EVENTS_BRONZE, tower_metrics_reject_reason())
+    df, st = clean_events(
+        spark,
+        settings,
+        "tower_metrics_events",
+        TOWER_METRICS_EVENTS_BRONZE,
+        tower_metrics_reject_reason(),
+        since_date=since_date,
+        max_event_date=max_event_date,
+    )
     df = flag_known(df.withColumn("event_date", F.to_date("event_time")), dim_t, "tower_id", "tower_known")
-    out["fact_tower_metrics"] = write_table(df, settings, "fact_tower_metrics", st, EXPECTED_DISTINCT["tower_metrics_events"])
+    out["fact_tower_metrics"] = write_table(
+        df,
+        settings,
+        "fact_tower_metrics",
+        st,
+        EXPECTED_DISTINCT["tower_metrics_events"],
+        partition_by="event_date" if since_date is not None else None,
+        incremental_since_date=since_date,
+    )
 
-    metrics = spark.read.parquet(str(sd / "fact_tower_metrics"))
+    metrics = read_silver_table(spark, settings, "fact_tower_metrics")
     outages = spark.read.parquet(str(sd / "outages"))
-    grid = build_tower_grid(spark, dim_t, metrics, outages)
+    latest = metrics.agg(F.max(F.to_date("event_time")).alias("latest")).first()["latest"]
+    if latest is None:
+        grid_hours = N_HOURS
+    else:
+        grid_hours = (
+            (latest - date.fromisoformat(SIM_START_DATE)).days + 1
+        ) * 24
+    grid = build_tower_grid(
+        spark,
+        dim_t,
+        metrics,
+        outages,
+        n_hours=grid_hours,
+    )
     out["tower_hourly_grid"] = write_table(grid, settings, "tower_hourly_grid", {"started": st["started"]})
     return out

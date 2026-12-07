@@ -11,6 +11,8 @@ import pytest
 from ingestion import masters_uploader
 from ingestion.consumer import S3BronzeConsumer
 from ingestion.settings import IngestionSettings
+from silver.bronze_sync import list_bronze_objects
+from silver.settings import SilverSettings
 
 
 class FakeS3Client:
@@ -244,3 +246,72 @@ def test_s3_upload_failure_does_not_commit_offsets():
         worker.run(max_batches=1, idle_timeout_ms=1)
 
     assert consumer.commits == 0
+
+
+def test_consumer_follow_processes_micro_batches_and_returns_on_limit():
+    message = kafka_message(
+        "usage_events", 1, b'{"event_id":"u1","event_date":"2026-04-01"}'
+    )
+    kafka = FakeKafkaProducer([message])
+    s3 = FakeS3Client()
+    worker = S3BronzeConsumer(bronze_settings(), kafka, s3)
+
+    summary = worker.run(
+        max_batches=1,
+        idle_timeout_ms=1,
+        follow=True,
+    )
+
+    assert summary["records"] == 1
+    assert kafka.commits == 1
+
+
+class FakeListPaginator:
+    def paginate(self, Bucket, Prefix, Delimiter=None):
+        if Delimiter == "/":
+            yield {
+                "CommonPrefixes": [
+                    {"Prefix": f"{Prefix}dt=2026-09-27/"},
+                    {"Prefix": f"{Prefix}dt=2026-09-28/"},
+                    {"Prefix": f"{Prefix}dt=2026-09-29/"},
+                ]
+            }
+            return
+        yield {
+            "Contents": [
+                {"Key": f"{Prefix}batch.jsonl.gz", "Size": 12},
+            ]
+        }
+
+
+class FakeListingS3:
+    def get_paginator(self, _operation):
+        return FakeListPaginator()
+
+
+def test_bronze_sync_since_date_lists_only_new_dt_prefixes(tmp_path):
+    settings = SilverSettings(
+        project_root=tmp_path,
+        bronze_dir=tmp_path / "bronze",
+        silver_dir=tmp_path / "silver",
+        rejects_dir=tmp_path / "silver" / "_rejects",
+        dq_dir=tmp_path / "silver" / "_dq",
+        manifest_dir=tmp_path / "silver" / "_manifest",
+        logs_dir=tmp_path / "silver" / "_logs",
+        s3_bucket="test",
+        s3_region="test",
+        s3_raw_prefix="raw",
+    )
+
+    items = list_bronze_objects(
+        FakeListingS3(),
+        settings,
+        topics=("usage_events",),
+        masters=(),
+        since_date="2026-09-28",
+    )
+
+    assert [item.s3_key for item in items] == [
+        "raw/events/usage_events/dt=2026-09-28/batch.jsonl.gz",
+        "raw/events/usage_events/dt=2026-09-29/batch.jsonl.gz",
+    ]

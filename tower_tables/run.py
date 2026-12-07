@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import argparse
+from datetime import date
 from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
 import pyarrow.dataset as ds
+
+from live.atomic import write_parquet_atomic
+from live.io import read_silver_parquet, silver_table_paths
 
 SILVER_DIR = Path("data/silver")
 UI_DIR = Path("data/ui")
@@ -671,8 +676,17 @@ def build_tower_alert_impact(
     )
 
 
-def _read_usage_window(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-    dataset = ds.dataset(str(SILVER_DIR / "fact_usage"), format="parquet", partitioning="hive")
+def _read_usage_window(
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    silver_dir: Path = SILVER_DIR,
+) -> pd.DataFrame:
+    paths = silver_table_paths(silver_dir, "fact_usage")
+    dataset = ds.dataset(
+        [str(path) for path in paths],
+        format="parquet",
+        partitioning="hive",
+    )
     table = dataset.to_table(
         columns=["customer_id", "tower_id", "event_date", "band", "dropped_calls"],
         filter=(
@@ -683,9 +697,14 @@ def _read_usage_window(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
     return table.to_pandas()
 
 
-def main() -> None:
-    metrics = pd.read_parquet(
-        SILVER_DIR / "fact_tower_metrics",
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description="Build tower UI tables")
+    parser.add_argument("--as-of-date")
+    args = parser.parse_args(argv)
+    requested_date = date.fromisoformat(args.as_of_date) if args.as_of_date else None
+    metrics = read_silver_parquet(
+        SILVER_DIR,
+        "fact_tower_metrics",
         columns=[
             "tower_id",
             "event_date",
@@ -697,8 +716,9 @@ def main() -> None:
             "dropped_calls",
         ],
     )
-    outages = pd.read_parquet(
-        SILVER_DIR / "outages",
+    outages = read_silver_parquet(
+        SILVER_DIR,
+        "outages",
         columns=["outage_id", "tower_id", "start_time", "end_time"],
     )
     towers = pd.read_parquet(
@@ -722,9 +742,11 @@ def main() -> None:
     churn_scores = pd.read_parquet(UI_DIR / "churn_scores.parquet")
 
     metrics["event_date"] = pd.to_datetime(metrics["event_date"]).dt.normalize()
-    as_of_date = metrics["event_date"].max()
+    if requested_date is not None:
+        metrics = metrics.loc[metrics["event_date"] <= pd.Timestamp(requested_date)]
+    as_of_date = pd.Timestamp(requested_date) if requested_date else metrics["event_date"].max()
     usage_start = as_of_date - pd.Timedelta(days=PERFORMANCE_WINDOW_DAYS - 1)
-    usage = _read_usage_window(usage_start, as_of_date)
+    usage = _read_usage_window(usage_start, as_of_date, SILVER_DIR)
 
     tower_status = build_tower_status(
         towers, metrics, outages, tower_risk, alert_history, as_of_date
@@ -746,18 +768,21 @@ def main() -> None:
     )
 
     UI_DIR.mkdir(parents=True, exist_ok=True)
-    tower_status.to_parquet(UI_DIR / "tower_status.parquet", index=False)
-    tower_performance.to_parquet(UI_DIR / "tower_performance.parquet", index=False)
-    tower_profile.to_parquet(UI_DIR / "tower_profile.parquet", index=False)
-    tower_profile_daily.to_parquet(
+    write_parquet_atomic(tower_status, UI_DIR / "tower_status.parquet", index=False)
+    write_parquet_atomic(tower_performance, UI_DIR / "tower_performance.parquet", index=False)
+    write_parquet_atomic(tower_profile, UI_DIR / "tower_profile.parquet", index=False)
+    write_parquet_atomic(
+        tower_profile_daily,
         UI_DIR / "tower_profile_daily.parquet",
         index=False,
     )
-    tower_alert_report.to_parquet(
+    write_parquet_atomic(
+        tower_alert_report,
         UI_DIR / "tower_alert_report.parquet",
         index=False,
     )
-    tower_alert_impact.to_parquet(
+    write_parquet_atomic(
+        tower_alert_impact,
         UI_DIR / "tower_alert_impact.parquet",
         index=False,
     )

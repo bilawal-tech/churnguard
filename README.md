@@ -34,6 +34,8 @@ ChurnGuard is a configurable telecom customer-churn and tower-health early-warni
 
 Remaining: complaints model, customer and offer demos, live (streaming) pipeline, PostgreSQL, Docker and React frontend.
 
+Live pipeline (PowerShell): `python -m live.run_live --dry-run` then `python -m live.run_live --cycles 1 --seconds-per-day 600`; guide: [docs/core/step29_live_pipeline.md](docs/core/step29_live_pipeline.md).
+
 Step 4 produces `customer_events`, `profile_events` and `usage_events`. Step 5 adds `tower_metrics_events` (hourly) and `network_events` (outage START and END), and tower health now changes `dropped_calls` and moves customers off a DOWN tower. Step 7 adds `recharge_events` and `package_events` and fills `active_package_ids`, `spend_from_package` and `spend_from_balance` in `usage_events`. Step 8 adds daily lifecycle decisions and `lifecycle_events`. Step 9 adds daily offer evaluation, treatment/control holdout, and `offer_events` (plus discounted or free `package_events` on acceptance). Step 10 adds post-hook dirty data injection (nulls, exact duplicates, and SQLite-persisted late events). Step 11 provisions the 9 Kafka topics (54 partitions) and replays local JSONL streams into Kafka with asynchronous batching, atomic checkpointing, and DLQ routing. Step 12 uploads master snapshots and consumes the 9 Kafka topics into date-partitioned `.jsonl.gz` objects in AWS S3 Bronze (`raw/`). Step 13 completes the full 180-day historical backfill of **17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id)** into S3 Bronze with zero DLQ records.
 
 ## Architecture

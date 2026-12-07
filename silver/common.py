@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import time
+from datetime import date
 from pathlib import Path
 import shutil
 
@@ -69,9 +70,38 @@ def null_counts(df: DataFrame) -> dict[str, int]:
     return {c: int(row[c] or 0) for c in df.columns}
 
 
-def read_bronze_events(spark, settings, topic: str, schema: StructType) -> DataFrame:
-    path = settings.bronze_dir / "events" / topic / "dt=*" / "*.jsonl.gz"
-    df = spark.read.schema(schema).json(str(path))
+def read_bronze_events(
+    spark,
+    settings,
+    topic: str,
+    schema: StructType,
+    since_date: str | None = None,
+    max_event_date: str | None = None,
+) -> DataFrame:
+    topic_dir = settings.bronze_dir / "events" / topic
+    if since_date is None:
+        paths = [str(topic_dir / "dt=*" / "*.jsonl.gz")]
+    else:
+        lower = date.fromisoformat(since_date)
+        upper = date.fromisoformat(max_event_date) if max_event_date else None
+        paths = [
+            str(file_path)
+            for partition in topic_dir.glob("dt=*")
+            if partition.is_dir()
+            and (partition_date := _partition_date(partition)) is not None
+            and partition_date >= lower
+            and (upper is None or partition_date <= upper)
+            for file_path in partition.glob("*.jsonl.gz")
+        ]
+    if paths:
+        df = spark.read.schema(schema).json(paths)
+    else:
+        return (
+            spark.createDataFrame([], schema)
+            .withColumn("bronze_file", F.lit(None).cast("string"))
+            .withColumn("event_time", F.to_timestamp("event_time"))
+            .withColumn("ingest_time", F.to_timestamp("ingest_time"))
+        )
     return (
         df.withColumn("bronze_file", F.regexp_extract(F.col("_metadata.file_path"), r"([^/]+)$", 1))
         .withColumn("event_time", F.to_timestamp("event_time"))
@@ -79,21 +109,26 @@ def read_bronze_events(spark, settings, topic: str, schema: StructType) -> DataF
     )
 
 
-def common_reject_reason() -> Column:
+def common_reject_reason(max_event_date: str | None = None) -> Column:
     d = F.to_date("event_time")  # session timezone Asia/Karachi (PKT)
+    latest = max_event_date or SIM_END_DATE
     return (
         F.when(F.col("event_id").isNull(), "event_id_null")
         .when(F.coalesce(F.col("schema_version") != "1.0", F.lit(True)), "bad_schema_version")
         .when(F.col("event_time").isNull(), "event_time_null")
         .when(
-            (d < F.lit(SIM_START_DATE).cast("date")) | (d > F.lit(SIM_END_DATE).cast("date")),
+            (d < F.lit(SIM_START_DATE).cast("date")) | (d > F.lit(latest).cast("date")),
             "event_time_out_of_range",
         )
     )
 
 
-def split_rejects(df: DataFrame, extra_reason: Column | None = None):
-    reason = common_reject_reason()
+def split_rejects(
+    df: DataFrame,
+    extra_reason: Column | None = None,
+    max_event_date: str | None = None,
+):
+    reason = common_reject_reason(max_event_date)
     if extra_reason is not None:
         reason = F.coalesce(reason, extra_reason)
     flagged = df.withColumn("reject_reason", reason).cache()
@@ -109,11 +144,33 @@ def dedup_by_event_id(df: DataFrame) -> DataFrame:
     return df.withColumn("_rn", F.row_number().over(w)).where(F.col("_rn") == 1).drop("_rn")
 
 
-def clean_events(spark, settings, topic, schema, extra_reason=None):
+def _partition_date(path: Path):
+    try:
+        return date.fromisoformat(path.name.split("=", 1)[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def clean_events(
+    spark,
+    settings,
+    topic,
+    schema,
+    extra_reason=None,
+    since_date: str | None = None,
+    max_event_date: str | None = None,
+):
     """Bronze padho, reject alag, dedup karo. Return (clean_df, stats)."""
     t0 = time.time()
-    raw = read_bronze_events(spark, settings, topic, schema)
-    valid, rejects = split_rejects(raw, extra_reason)
+    raw = read_bronze_events(
+        spark,
+        settings,
+        topic,
+        schema,
+        since_date=since_date,
+        max_event_date=max_event_date,
+    )
+    valid, rejects = split_rejects(raw, extra_reason, max_event_date)
     valid = valid.cache()
     valid_n = valid.count()
     rej_n = rejects.count()
@@ -123,9 +180,19 @@ def clean_events(spark, settings, topic, schema, extra_reason=None):
     else:
         shutil.rmtree(settings.rejects_dir / topic, ignore_errors=True)
     clean = dedup_by_event_id(valid)
+    bronze_dir = settings.bronze_dir / "events" / topic
+    if since_date is None:
+        bronze_files = list(bronze_dir.rglob("*.jsonl.gz"))
+    else:
+        bronze_files = [
+            Path(path)
+            for path in read_bronze_events_paths(
+                bronze_dir, since_date, max_event_date
+            )
+        ]
     stats = {
         "started": t0,
-        "bronze_files": len(list((settings.bronze_dir / "events" / topic).rglob("*.jsonl.gz"))),
+        "bronze_files": len(bronze_files),
         "bronze_rows": valid_n + rej_n,
         "valid_rows": valid_n,
         "rejects": rej_n,
@@ -134,14 +201,34 @@ def clean_events(spark, settings, topic, schema, extra_reason=None):
     return clean, stats
 
 
-def write_table(df, settings, table, stats, expected_distinct=None, files=1, partition_by=None):
+def write_table(
+    df,
+    settings,
+    table,
+    stats,
+    expected_distinct=None,
+    files=1,
+    partition_by=None,
+    incremental_since_date: str | None = None,
+):
     """Silver table likho, DQ + manifest json likho. Return dq dict."""
+    output = settings.silver_dir / table
+    if incremental_since_date is not None:
+        if not partition_by:
+            raise ValueError(f"{table} must be partitioned for incremental writes")
+        df = df.where(
+            F.col(partition_by) >= F.lit(incremental_since_date).cast("date")
+        )
+        output = settings.silver_dir / "_incremental" / table
     df = df.cache()
     if partition_by:
-        w = df.repartition(F.col(partition_by)).write.mode("overwrite").partitionBy(partition_by)
+        writer = df.repartition(F.col(partition_by)).write.mode("overwrite")
+        if incremental_since_date is not None:
+            writer = writer.option("partitionOverwriteMode", "dynamic")
+        w = writer.partitionBy(partition_by)
     else:
         w = df.coalesce(files).write.mode("overwrite")
-    w.parquet(str(settings.silver_dir / table))
+    w.parquet(str(output))
     rows_out = df.count()
 
     dq = dict(stats)
@@ -161,10 +248,18 @@ def write_table(df, settings, table, stats, expected_distinct=None, files=1, par
         problems.append(f"dedup_pct {dq['dedup_pct']} 0.2-3.0 ke bahar")
     if stats.get("bronze_rows") and 100 * stats["rejects"] / stats["bronze_rows"] > 0.5:
         problems.append("rejects 0.5% se zyada")
-    if expected_distinct is not None and stats.get("rejects") == 0 and rows_out != expected_distinct:
+    if (
+        incremental_since_date is None
+        and expected_distinct is not None
+        and stats.get("rejects") == 0
+        and rows_out != expected_distinct
+    ):
         problems.append(f"rows_out {rows_out} != expected {expected_distinct}")
     dq["problems"] = problems
     dq["status"] = "FAIL" if problems else "PASS"
+    if incremental_since_date is not None:
+        dq["incremental_since_date"] = incremental_since_date
+        dq["rows_written"] = rows_out
 
     write_json(settings.dq_dir / f"{table}.json", dq)
     write_json(
@@ -178,6 +273,54 @@ def write_table(df, settings, table, stats, expected_distinct=None, files=1, par
         },
     )
     return dq
+
+
+def read_bronze_events_paths(
+    topic_dir: Path,
+    since_date: str,
+    max_event_date: str | None = None,
+) -> list[str]:
+    lower = date.fromisoformat(since_date)
+    upper = date.fromisoformat(max_event_date) if max_event_date else None
+    return [
+        str(file_path)
+        for partition in topic_dir.glob("dt=*")
+        if partition.is_dir()
+        and (partition_date := _partition_date(partition)) is not None
+        and partition_date >= lower
+        and (upper is None or partition_date <= upper)
+        for file_path in partition.glob("*.jsonl.gz")
+    ]
+
+
+def read_silver_table(spark, settings, table: str) -> DataFrame:
+    paths = [
+        path
+        for path in (
+            settings.silver_dir / table,
+            settings.silver_dir / "_incremental" / table,
+        )
+        if path.exists()
+    ]
+    if not paths:
+        raise FileNotFoundError(f"Silver table not found: {table}")
+    frames = [
+        spark.read.parquet(str(path))
+        for path in paths
+    ]
+    combined = frames[0]
+    for frame in frames[1:]:
+        combined = combined.unionByName(frame, allowMissingColumns=True)
+    frames = combined
+    if "event_id" not in frames.columns:
+        return frames
+    w = Window.partitionBy("event_id").orderBy(
+        F.col("ingest_time").asc_nulls_last(),
+        F.col("bronze_file").asc_nulls_last(),
+    )
+    return frames.withColumn("_event_rank", F.row_number().over(w)).where(
+        F.col("_event_rank") == 1
+    ).drop("_event_rank")
 def flag_known(df: DataFrame, dim: DataFrame, key: str, flag: str) -> DataFrame:
     k = dim.select(F.col(key).alias("_k")).distinct()
     j = df.join(F.broadcast(k), df[key] == k["_k"], "left")

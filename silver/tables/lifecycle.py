@@ -3,7 +3,13 @@ from __future__ import annotations
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
-from silver.common import EXPECTED_DISTINCT, clean_events, flag_known, write_table
+from silver.common import (
+    EXPECTED_DISTINCT,
+    clean_events,
+    flag_known,
+    read_silver_table,
+    write_table,
+)
 from silver.schemas import LIFECYCLE_EVENTS_BRONZE
 from silver.settings import SilverSettings
 
@@ -55,16 +61,37 @@ def build_customers_current(dim_customer: DataFrame, history: DataFrame) -> Data
     return dim_customer.join(cur, "customer_id", "left")
 
 
-def build_lifecycle(spark: SparkSession, settings: SilverSettings) -> dict[str, dict]:
+def build_lifecycle(
+    spark: SparkSession,
+    settings: SilverSettings,
+    since_date: str | None = None,
+    max_event_date: str | None = None,
+) -> dict[str, dict]:
     sd = settings.silver_dir
     dim_c = spark.read.parquet(str(sd / "dim_customer"))
     out: dict[str, dict] = {}
 
-    df, st = clean_events(spark, settings, "lifecycle_events", LIFECYCLE_EVENTS_BRONZE, lifecycle_reject_reason())
+    df, st = clean_events(
+        spark,
+        settings,
+        "lifecycle_events",
+        LIFECYCLE_EVENTS_BRONZE,
+        lifecycle_reject_reason(),
+        since_date=since_date,
+        max_event_date=max_event_date,
+    )
     df = flag_known(df.withColumn("event_date", F.to_date("event_time")), dim_c, "customer_id", "customer_known")
-    out["fact_lifecycle_events"] = write_table(df, settings, "fact_lifecycle_events", st, EXPECTED_DISTINCT["lifecycle_events"])
+    out["fact_lifecycle_events"] = write_table(
+        df,
+        settings,
+        "fact_lifecycle_events",
+        st,
+        EXPECTED_DISTINCT["lifecycle_events"],
+        partition_by="event_date" if since_date is not None else None,
+        incremental_since_date=since_date,
+    )
 
-    lc = spark.read.parquet(str(sd / "fact_lifecycle_events"))
+    lc = read_silver_table(spark, settings, "fact_lifecycle_events")
     hist = build_status_history(dim_c, lc)
     out["customer_status_history"] = write_table(hist, settings, "customer_status_history", {"started": st["started"]})
 

@@ -3,6 +3,7 @@ from collections import Counter
 
 import pytest
 
+from ingestion import replay
 from ingestion.producer import EventProducer
 from ingestion.replay import load_checkpoint, replay_jsonl
 from ingestion.settings import IngestionSettings
@@ -182,3 +183,79 @@ def test_malformed_and_send_failed_records_go_to_dlq(tmp_path):
     assert len(dlq_records) == 2
     assert any(record["raw"] == "{malformed json}" for record in dlq_records)
     assert any(record.get("record") == failed for record in dlq_records)
+
+
+def test_replay_does_not_checkpoint_an_incomplete_trailing_line(tmp_path):
+    raw_dir = tmp_path / "raw"
+    topic = "usage_events"
+    path = raw_dir / f"{topic}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '{"event_id":"complete","customer_id":"C0000001"}\n'
+        '{"event_id":"partial","customer_id":"C0000001"',
+        encoding="utf-8",
+    )
+    checkpoint = tmp_path / "checkpoint.json"
+    fake = FakeKafkaProducer()
+    producer = event_producer(fake, tmp_path / "dlq")
+
+    first = replay_jsonl(
+        settings(),
+        producer=producer,
+        raw_dir=raw_dir,
+        checkpoint_path=checkpoint,
+        topics=[topic],
+    )
+    assert first[topic]["sent"] == 1
+    assert load_checkpoint(checkpoint)[f"{topic}.jsonl"] == 1
+
+    with path.open("a", encoding="utf-8") as event_file:
+        event_file.write("}\n")
+    second = replay_jsonl(
+        settings(),
+        producer=producer,
+        raw_dir=raw_dir,
+        checkpoint_path=checkpoint,
+        topics=[topic],
+    )
+
+    assert second[topic]["sent"] == 1
+    assert [item["value"]["event_id"] for item in fake.sent] == [
+        "complete",
+        "partial",
+    ]
+
+
+def test_follow_replay_waits_for_a_complete_appended_line(tmp_path, monkeypatch):
+    raw_dir = tmp_path / "raw"
+    topic = "usage_events"
+    path = raw_dir / f"{topic}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '{"event_id":"partial","customer_id":"C0000001"', encoding="utf-8"
+    )
+    fake = FakeKafkaProducer()
+    producer = event_producer(fake, tmp_path / "dlq")
+    slept = False
+
+    def append_line(_seconds):
+        nonlocal slept
+        if not slept:
+            with path.open("a", encoding="utf-8") as event_file:
+                event_file.write("}\n")
+            slept = True
+
+    monkeypatch.setattr(replay.time, "sleep", append_line)
+    stats = replay_jsonl(
+        settings(),
+        producer=producer,
+        raw_dir=raw_dir,
+        checkpoint_path=tmp_path / "checkpoint.json",
+        topics=[topic],
+        limit=1,
+        follow=True,
+        poll_seconds=0.01,
+    )
+
+    assert stats[topic]["sent"] == 1
+    assert fake.sent[0]["value"]["event_id"] == "partial"

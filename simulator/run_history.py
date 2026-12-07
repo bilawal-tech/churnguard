@@ -101,10 +101,20 @@ def main(argv=None):
     parser.add_argument("--out-dir", default="data/raw")
     parser.add_argument("--db-path", default="state/sim_state.db")
     parser.add_argument("--days", type=int)
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--seconds-per-day", type=float, default=600)
+    parser.add_argument("--stop-after", type=int)
+    parser.add_argument("--stop-at-index", type=int)
     parser.add_argument("--no-dirty", action="store_true")
     parser.add_argument("--reset", action="store_true")
     parser.add_argument("--test-rates", action="store_true")
     args = parser.parse_args(argv)
+    if args.live and args.seconds_per_day <= 0:
+        parser.error("--seconds-per-day must be greater than 0")
+    if args.live and args.reset:
+        parser.error("--reset cannot be combined with --live")
+    if args.stop_after is not None and args.stop_after < 0:
+        parser.error("--stop-after cannot be negative")
 
     cfg = load_config(args.config)
     if args.days is not None:
@@ -147,7 +157,12 @@ def main(argv=None):
             tower_model.DIP_RATE = 0.01
         Simulator(
             cfg, store, out_dir, hooks=hooks, post_hooks=post_hooks
-        ).run(live=False)
+        ).run(
+            live=args.live,
+            stop_after=args.stop_after,
+            seconds_per_day=args.seconds_per_day if args.live else None,
+            stop_at_index=args.stop_at_index,
+        )
     finally:
         (
             tower_model.SUDDEN_RATE,
@@ -158,6 +173,12 @@ def main(argv=None):
             lifecycle_model.REACTIVATE_CHANCE_PER_DAY,
         ) = original_model_settings
         store.close()
+
+    if args.live:
+        print(f"Live bands processed: {args.stop_after or 'unbounded'}")
+        print(f"Seconds per simulated day: {args.seconds_per_day}")
+        print(f"Output directory: {out_dir}")
+        return 0
 
     total_bands = cfg["history_days"] * BANDS_PER_DAY
     print(f"Days simulated: {cfg['history_days']}")

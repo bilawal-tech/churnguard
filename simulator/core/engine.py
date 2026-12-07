@@ -48,16 +48,30 @@ class Simulator:
                 for e in items:
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
 
-    def run(self, live=False, stop_after=None):
+    def run(
+        self,
+        live=False,
+        stop_after=None,
+        seconds_per_day=None,
+        stop_at_index=None,
+    ):
+        if seconds_per_day is not None and seconds_per_day <= 0:
+            raise ValueError("seconds_per_day must be greater than 0")
+        if stop_at_index is not None and stop_at_index < 0:
+            raise ValueError("stop_at_index cannot be negative")
         start = self.checkpoint.start()
         clock = SimClock.from_config(self.cfg, index=start)
         backfill_end = self.cfg["history_days"] * BANDS_PER_DAY
         next_no = self.checkpoint.next_customer_no()
         done = 0
+        live_done = 0
         while True:
             if not live and clock.index >= backfill_end:
                 break
-            if stop_after is not None and done >= stop_after:
+            if stop_at_index is not None and clock.index >= stop_at_index:
+                break
+            bounded_count = live_done if live else done
+            if stop_after is not None and bounded_count >= stop_after:
                 break
             ctx = BandContext(clock, self.store, next_no)
             with self.store.transaction():
@@ -70,7 +84,13 @@ class Simulator:
                 self._write(events)
                 self.checkpoint.save(clock.index + 1, ctx.next_customer_no)
             next_no = ctx.next_customer_no
-            wait = clock.seconds_to_wait() if live else 0
+            wait = (
+                seconds_per_day / BANDS_PER_DAY
+                if live and seconds_per_day is not None and not clock.is_backfill
+                else clock.seconds_to_wait() if live else 0
+            )
+            if live and not clock.is_backfill:
+                live_done += 1
             clock.advance()
             done += 1
             if wait:
