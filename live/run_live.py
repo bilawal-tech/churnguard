@@ -136,7 +136,11 @@ def build_stage_commands(
             "tower_ml.train",
             ["--score-only", "--as-of-date", as_of_date],
         ),
-        "customer_tables": windows("ui.customer_tables"),
+        "customer_tables": windows(
+            "ui.customer_tables",
+            "--as-of-date",
+            as_of_date,
+        ),
         "tower_tables": windows(
             "tower_tables.run",
             "--as-of-date",
@@ -258,11 +262,6 @@ def _verify_ui_outputs(project_root: Path) -> None:
 
 def _validate_preflight(project_root: Path, skip_stages: set[str]) -> None:
     blockers = []
-    if "customer_tables" not in skip_stages:
-        blockers.append(
-            "BLOCKER: ui.customer_tables.py needs user-provided full-file review "
-            "before adding atomic/as-of/incremental behavior"
-        )
     artifact_stages = {
         "churn_score": project_root / "data" / "models" / "churn_model.joblib",
         "tower_ml": project_root / "data" / "models" / "tower_model.joblib",
@@ -353,13 +352,6 @@ def _execute_cycle(
         if stage == "simulator":
             state["raw_start_sizes"] = _raw_file_sizes(project_root)
             write_json_atomic(state_path, state)
-        if stage == "customer_tables":
-            raise StageError(
-                stage,
-                "BLOCKER: ui.customer_tables.py must remain untouched until the "
-                "user provides the complete file; current outputs are not atomic "
-                "and the builder does not read incremental Silver sidecar data",
-            )
         if command is None:
             _verify_ui_outputs(project_root)
         else:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -8,6 +9,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.dataset as ds
 
+from live.atomic import write_parquet_atomic
+from live.io import read_silver_parquet, silver_table_paths
 from ui.zones import rank_zone
 
 SILVER_DIR = Path("data/silver")
@@ -41,13 +44,16 @@ def _read_parquet(
     return frame
 
 
-def _max_usage_date(usage_path: Path) -> date:
+def _max_usage_date(silver_dir: Path) -> date:
     dates = []
-    for partition in usage_path.glob("event_date=*"):
-        if partition.is_dir():
-            dates.append(date.fromisoformat(partition.name.split("=", 1)[1]))
+    for usage_path in silver_table_paths(silver_dir, "fact_usage"):
+        for partition in usage_path.glob("event_date=*"):
+            if partition.is_dir():
+                dates.append(date.fromisoformat(partition.name.split("=", 1)[1]))
     if not dates:
-        raise ValueError(f"{usage_path} contains no event_date partitions")
+        raise ValueError(
+            f"{silver_dir / 'fact_usage'} contains no event_date partitions"
+        )
     return max(dates)
 
 
@@ -353,12 +359,16 @@ def _build_city_summary(
 def build_customer_tables(
     silver_dir: Path = SILVER_DIR,
     ui_dir: Path = UI_DIR,
+    as_of_date: date | str | None = None,
 ) -> dict[str, pd.DataFrame]:
     silver_dir = Path(silver_dir)
     ui_dir = Path(ui_dir)
-    usage_path = silver_dir / "fact_usage"
-    as_of_date = _max_usage_date(usage_path)
+    if isinstance(as_of_date, str):
+        as_of_date = date.fromisoformat(as_of_date)
+    if as_of_date is None:
+        as_of_date = _max_usage_date(silver_dir)
     window_start = as_of_date - timedelta(days=29)
+    has_incremental_sidecar = (silver_dir / "_incremental").exists()
 
     dim_customer = _read_parquet(
         silver_dir / "dim_customer",
@@ -383,22 +393,52 @@ def build_customer_tables(
         ["customer_id", "valid_from"],
         "customer_status_history",
     )
-    lifecycle_events = _read_parquet(
-        silver_dir / "fact_lifecycle_events",
-        ["customer_id", "from_status", "to_status", "event_date"],
-        "fact_lifecycle_events",
-    )
+    if has_incremental_sidecar:
+        lifecycle_events = read_silver_parquet(
+            silver_dir,
+            "fact_lifecycle_events",
+            columns=["customer_id", "from_status", "to_status", "event_date"],
+        )
+    else:
+        lifecycle_events = _read_parquet(
+            silver_dir / "fact_lifecycle_events",
+            ["customer_id", "from_status", "to_status", "event_date"],
+            "fact_lifecycle_events",
+        )
     churn_scores = _read_parquet(
         ui_dir / "churn_scores.parquet",
         ["customer_id", "churn_probability", "risk_band", "score_as_of"],
         "churn_scores",
     )
-    usage = _read_recent_usage(usage_path, window_start, as_of_date)
-    recharge = _read_parquet(
-        silver_dir / "fact_recharge",
-        ["customer_id", "event_date", "amount_pkr"],
-        "fact_recharge",
-    )
+    if has_incremental_sidecar:
+        usage = read_silver_parquet(
+            silver_dir,
+            "fact_usage",
+            columns=USAGE_COLUMNS,
+            start_date=window_start,
+            end_date=as_of_date,
+        )
+    else:
+        usage = _read_recent_usage(
+            silver_dir / "fact_usage",
+            window_start,
+            as_of_date,
+        )
+    _require_columns(usage.columns, USAGE_COLUMNS, "fact_usage")
+    if has_incremental_sidecar:
+        recharge = read_silver_parquet(
+            silver_dir,
+            "fact_recharge",
+            columns=["customer_id", "event_date", "amount_pkr"],
+            start_date=window_start,
+            end_date=as_of_date,
+        )
+    else:
+        recharge = _read_parquet(
+            silver_dir / "fact_recharge",
+            ["customer_id", "event_date", "amount_pkr"],
+            "fact_recharge",
+        )
     recharge["event_date"] = pd.to_datetime(
         recharge["event_date"], errors="raise"
     ).dt.date
@@ -451,7 +491,8 @@ def build_customer_tables(
     }
     ui_dir.mkdir(parents=True, exist_ok=True)
     for table_name, frame in tables.items():
-        frame.to_parquet(
+        write_parquet_atomic(
+            frame,
             ui_dir / f"{table_name}.parquet",
             engine="pyarrow",
             index=False,
@@ -459,8 +500,16 @@ def build_customer_tables(
     return tables
 
 
-def main() -> None:
-    build_customer_tables()
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Build customer UI tables")
+    parser.add_argument("--as-of-date")
+    args = parser.parse_args(argv)
+    requested_date = date.fromisoformat(args.as_of_date) if args.as_of_date else None
+    build_customer_tables(
+        silver_dir=SILVER_DIR,
+        ui_dir=UI_DIR,
+        as_of_date=requested_date,
+    )
 
 
 if __name__ == "__main__":

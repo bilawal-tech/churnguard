@@ -33,6 +33,7 @@ def test_dry_run_prints_pipeline_in_order_without_running_commands(
     assert "silver.run --incremental --since-date 2026-09-28" in output
     assert "gold.run --scoring --scoring-date 2026-09-28" in output
     assert "churn_model.train --score-only --scoring-date 2026-09-28" in output
+    assert "ui.customer_tables --as-of-date 2026-09-28" in output
 
 
 def test_dry_run_skip_stage_omits_its_command(tmp_path, monkeypatch, capsys):

@@ -18,7 +18,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 from live.atomic import write_parquet_atomic
-from live.io import read_silver_parquet, silver_table_paths
+from live.io import read_silver_parquet
 
 SILVER_DIR = Path("data/silver")
 UI_DIR = Path("data/ui")
@@ -710,22 +710,13 @@ def module_a_comparison(
 
 
 def _read_usage_window(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-    import pyarrow.dataset as ds
-
-    paths = silver_table_paths(SILVER_DIR, "fact_usage")
-    dataset = ds.dataset(
-        [str(path) for path in paths],
-        format="parquet",
-        partitioning="hive",
-    )
-    table = dataset.to_table(
+    return read_silver_parquet(
+        SILVER_DIR,
+        "fact_usage",
         columns=["tower_id", "event_date", "band", "dropped_calls"],
-        filter=(
-            (ds.field("event_date") >= start.strftime("%Y-%m-%d"))
-            & (ds.field("event_date") <= end.strftime("%Y-%m-%d"))
-        ),
+        start_date=start.date(),
+        end_date=end.date(),
     )
-    return table.to_pandas()
 
 
 def _save_model(model, model_name: str, feature_columns: list[str]) -> None:

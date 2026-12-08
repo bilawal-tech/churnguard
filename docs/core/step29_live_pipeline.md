@@ -92,13 +92,7 @@ does not calculate ROC-AUC, and the model is not retrained in live mode.
 
 ## Blockers and limits
 
-- **BLOCKER:** `ui.customer_tables.py` was not changed under the UI-file
-  restriction. Its current builder does not read incremental Silver sidecars,
-  has no `--as-of-date`, and writes Parquet files directly rather than
-  atomically. The orchestrator refuses to start unless this stage is explicitly
-  skipped. Skipping it does not refresh customer outputs; existing UI files may
-  remain stale, so that is not a complete UI refresh. Provide the complete file
-  and authorize that edit to unblock the stage.
+- Customer tables now merge the incremental Silver sidecar.
 - **BLOCKER:** `ui/app.py` was not edited under the same restriction, so the
   sidebar "Last updated" caption is not wired. `ui/data.py` cache TTL is 60
   seconds.

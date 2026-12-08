@@ -329,3 +329,102 @@ def test_tower_model_artifact_saves_fitted_model_for_score_only(tmp_path, monkey
     assert artifact["model_name"] == "hist_gradient_boosting"
     assert artifact["feature_columns"] == train.NUMERIC_FEATURES
     assert artifact["model"].predict_proba(features).shape == (4, 2)
+
+
+def _write_usage_partition(root, event_date, rows):
+    partition = root / f"event_date={event_date}"
+    partition.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_parquet(partition / "part-0.parquet", index=False)
+
+
+def test_usage_loader_reads_hive_partitioned_fact_usage(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    from tower_ml import train
+
+    silver = tmp_path / "silver"
+    usage = silver / "fact_usage"
+    _write_usage_partition(
+        usage,
+        "2026-01-01",
+        [{"tower_id": "T1", "band": "Night", "dropped_calls": 2}],
+    )
+    _write_usage_partition(
+        usage,
+        "2026-01-02",
+        [{"tower_id": "T1", "band": "Morning", "dropped_calls": 3}],
+    )
+    monkeypatch.setattr(train, "SILVER_DIR", silver)
+
+    result = train._read_usage_window(
+        pd.Timestamp("2026-01-01"),
+        pd.Timestamp("2026-01-02"),
+    )
+
+    result["event_date"] = pd.to_datetime(result["event_date"]).dt.strftime(
+        "%Y-%m-%d"
+    )
+    result = result.sort_values("event_date")
+    assert result[["event_date", "dropped_calls"]].values.tolist() == [
+        ["2026-01-01", 2],
+        ["2026-01-02", 3],
+    ]
+
+
+def test_usage_loader_merges_incremental_sidecar_and_deduplicates(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    from tower_ml import train
+
+    silver = tmp_path / "silver"
+    _write_usage_partition(
+        silver / "fact_usage",
+        "2026-01-01",
+        [
+            {
+                "event_id": "duplicate",
+                "tower_id": "T1",
+                "band": "Night",
+                "dropped_calls": 2,
+                "ingest_time": "2026-01-01T01:00:00Z",
+                "bronze_file": "base.gz",
+            },
+            {
+                "event_id": "base-only",
+                "tower_id": "T1",
+                "band": "Morning",
+                "dropped_calls": 1,
+                "ingest_time": "2026-01-01T02:00:00Z",
+                "bronze_file": "base.gz",
+            },
+        ],
+    )
+    _write_usage_partition(
+        silver / "_incremental" / "fact_usage",
+        "2026-01-02",
+        [
+            {
+                "event_id": "duplicate",
+                "tower_id": "T1",
+                "band": "Night",
+                "dropped_calls": 2,
+                "ingest_time": "2026-01-02T01:00:00Z",
+                "bronze_file": "incremental.gz",
+            },
+            {
+                "event_id": "incremental-only",
+                "tower_id": "T1",
+                "band": "Evening",
+                "dropped_calls": 4,
+                "ingest_time": "2026-01-02T02:00:00Z",
+                "bronze_file": "incremental.gz",
+            },
+        ],
+    )
+    monkeypatch.setattr(train, "SILVER_DIR", silver)
+
+    result = train._read_usage_window(
+        pd.Timestamp("2026-01-01"),
+        pd.Timestamp("2026-01-02"),
+    )
+
+    assert len(result) == 3
+    assert result["dropped_calls"].sum() == 7

@@ -6,10 +6,9 @@ from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
-import pyarrow.dataset as ds
 
 from live.atomic import write_parquet_atomic
-from live.io import read_silver_parquet, silver_table_paths
+from live.io import read_silver_parquet
 
 SILVER_DIR = Path("data/silver")
 UI_DIR = Path("data/ui")
@@ -681,20 +680,13 @@ def _read_usage_window(
     end: pd.Timestamp,
     silver_dir: Path = SILVER_DIR,
 ) -> pd.DataFrame:
-    paths = silver_table_paths(silver_dir, "fact_usage")
-    dataset = ds.dataset(
-        [str(path) for path in paths],
-        format="parquet",
-        partitioning="hive",
-    )
-    table = dataset.to_table(
+    return read_silver_parquet(
+        silver_dir,
+        "fact_usage",
         columns=["customer_id", "tower_id", "event_date", "band", "dropped_calls"],
-        filter=(
-            (ds.field("event_date") >= start.strftime("%Y-%m-%d"))
-            & (ds.field("event_date") <= end.strftime("%Y-%m-%d"))
-        ),
+        start_date=start.date(),
+        end_date=end.date(),
     )
-    return table.to_pandas()
 
 
 def main(argv=None) -> None:
