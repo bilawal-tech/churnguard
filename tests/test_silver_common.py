@@ -43,13 +43,25 @@ def test_incremental_customer_runner_enables_live_dq_mode(monkeypatch):
     monkeypatch.setattr(
         silver_run,
         "build_customers",
-        lambda spark, settings, live_mode=False: seen.append(live_mode) or {},
+        lambda spark, settings, live_mode=False, max_event_date=None: (
+            seen.append((live_mode, max_event_date)) or {}
+        ),
     )
 
-    silver_run._run_customers(None, None, since_date="2026-12-09")
-    silver_run._run_customers(None, None)
+    silver_run._run_customers(
+        None,
+        None,
+        since_date="2026-12-09",
+        max_event_date="2026-12-10",
+    )
+    silver_run._run_customers(
+        None,
+        None,
+        since_date=None,
+        max_event_date="2026-12-10",
+    )
 
-    assert seen == [True, False]
+    assert seen == [(True, "2026-12-10"), (False, None)]
 
 
 def test_live_customer_events_allow_55_new_rows(spark, tmp_path):

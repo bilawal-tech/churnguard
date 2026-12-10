@@ -226,14 +226,6 @@ def _catch_up_plan(
     }
 
 
-def _catch_up_range_blockers() -> list[str]:
-    return [
-        "BLOCKER: Silver customer_events/profile_events ignore --max-event-date "
-        "and are full-history, non-partitioned rewrites; catch-up cannot guarantee "
-        "an as-of-range Silver result without changing their history-write behavior"
-    ]
-
-
 def _as_of_date(config: dict, target_index: int) -> str:
     start = date.fromisoformat(str(config["start_date"]))
     last_band_day = (target_index - 1) // 4
@@ -741,8 +733,6 @@ def _print_catch_up_plan(
             print(f"{prefix}: verify required UI Parquet files")
         else:
             print(f"{prefix}: {_render_command(commands[stage])}")
-    for blocker in _catch_up_range_blockers():
-        print(blocker)
 
 
 def _parse_iso_date(value: str) -> date:
@@ -831,10 +821,6 @@ def main(argv=None) -> int:
             )
             return 0
 
-        blockers = _catch_up_range_blockers()
-        if blockers:
-            print("\n".join(blockers), file=sys.stderr)
-            return 2
         try:
             _validate_preflight(project_root, skip_stages)
             cycle = int(pending.get("cycle", 0)) + 1 if pending else 1

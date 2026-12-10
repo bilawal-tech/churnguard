@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timezone
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -97,7 +99,7 @@ def test_catch_up_dry_run_prints_inclusive_plan_without_running_commands(
     assert "gold.run --scoring --scoring-date 2026-09-30" in output
     assert "[gold] 2026-09-30..2026-09-30 (1 day)" in output
     assert "tower_ml.train --score-only --as-of-date 2026-09-30" in output
-    assert "BLOCKER: Silver customer_events/profile_events" in output
+    assert "BLOCKER:" not in output
 
 
 def test_catch_up_rejects_range_over_limit(tmp_path, monkeypatch, capsys):
@@ -141,11 +143,107 @@ def test_catch_up_refuses_incomplete_run_state(tmp_path, monkeypatch, capsys):
         lambda: {"start_date": "2026-04-01", "history_days": 180},
     )
     monkeypatch.setattr(run_live, "_state_index", lambda _root: 720)
+    monkeypatch.setattr(
+        run_live.subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail(
+            "catch-up ran a stage with an incomplete run_state"
+        ),
+    )
 
     assert run_live.main(
-        ["--catch-up-to", "2026-09-30", "--dry-run"]
+        ["--catch-up-to", "2026-09-30"]
     ) == 2
     assert "incomplete live run_state exists" in capsys.readouterr().err
+
+
+def test_catch_up_executes_ordered_stages_with_fake_subprocess(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(run_live, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_live,
+        "load_config",
+        lambda: {"start_date": "2026-04-01", "history_days": 180},
+    )
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 720)
+
+    raw_dir = tmp_path / "data" / "raw"
+    raw_dir.mkdir(parents=True)
+    for topic in run_live.TOPICS:
+        (raw_dir / f"{topic}.jsonl").touch()
+    ui_dir = tmp_path / "data" / "ui"
+    ui_dir.mkdir(parents=True)
+    for filename in run_live.REQUIRED_UI_FILES:
+        (ui_dir / filename).touch()
+    model_dir = tmp_path / "data" / "models"
+    model_dir.mkdir(parents=True)
+    (model_dir / "churn_model.joblib").touch()
+    (model_dir / "tower_model.joblib").touch()
+    modules = []
+
+    def fake_subprocess_run(command, **_kwargs):
+        if command[0] == sys.executable:
+            module = command[2]
+        else:
+            command_text = command[-1]
+            module = command_text.split("python -m ", 1)[1].split()[0]
+        modules.append(module)
+        stdout = ""
+        if module == "simulator.run_history":
+            assert command[command.index("--seconds-per-day") + 1] == "0"
+            for topic in run_live.TOPICS:
+                with (raw_dir / f"{topic}.jsonl").open(
+                    "a", encoding="utf-8"
+                ) as event_file:
+                    event_file.write(
+                        '{"event_time":"2026-09-28T10:00:00+05:00"}\n'
+                    )
+        elif module == "ingestion.replay":
+            stdout = "Total: sent 9, DLQ 0, skipped 0"
+        elif module == "ingestion.consumer":
+            stdout = "Batches: 1, records: 9, DLQ: 0, S3 objects: 1"
+        elif module == "silver.bronze_sync":
+            assert command[command.index("--since-date") + 1] == "2026-09-28"
+        elif module == "silver.run":
+            assert "--since-date 2026-09-28" in command[-1]
+            assert "--max-event-date 2026-09-30" in command[-1]
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(run_live.subprocess, "run", fake_subprocess_run)
+
+    assert run_live.main(
+        ["--catch-up-to", "2026-09-30", "--seconds-per-day", "0"]
+    ) == 0
+
+    assert modules == [
+        "simulator.run_history",
+        "ingestion.replay",
+        "ingestion.consumer",
+        "silver.bronze_sync",
+        "silver.run",
+        "gold.run",
+        "churn_model.train",
+        "tower_alerts.run",
+        "tower_ml.train",
+        "ui.customer_tables",
+        "tower_tables.run",
+    ]
+    state = json.loads(
+        (tmp_path / "data" / "live" / "run_state.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert state["status"] == "complete"
+    assert state["mode"] == "catch-up"
+    assert state["since_date"] == "2026-09-28"
+    assert state["as_of_date"] == "2026-09-30"
+    with (tmp_path / "data" / "live" / "metrics.jsonl").open(
+        encoding="utf-8"
+    ) as metrics_file:
+        assert [json.loads(line)["stage"] for line in metrics_file] == list(
+            run_live.STAGES
+        )
 
 
 def test_cycle_latency_uses_simulator_and_ui_wall_clock_timestamps(

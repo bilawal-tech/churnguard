@@ -19,10 +19,14 @@ def _run_dims(spark, cfg, **_):
 
 
 def _run_customers(spark, cfg, **kwargs):
+    since_date = kwargs.get("since_date")
     return build_customers(
         spark,
         cfg,
-        live_mode=kwargs.get("since_date") is not None,
+        live_mode=since_date is not None,
+        max_event_date=(
+            kwargs.get("max_event_date") if since_date is not None else None
+        ),
     )
 
 

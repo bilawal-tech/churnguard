@@ -77,6 +77,7 @@ def read_bronze_events(
     schema: StructType,
     since_date: str | None = None,
     max_event_date: str | None = None,
+    filter_max_event_date: bool = False,
 ) -> DataFrame:
     topic_dir = settings.bronze_dir / "events" / topic
     if since_date is None:
@@ -102,11 +103,20 @@ def read_bronze_events(
             .withColumn("event_time", F.to_timestamp("event_time"))
             .withColumn("ingest_time", F.to_timestamp("ingest_time"))
         )
-    return (
+    events = (
         df.withColumn("bronze_file", F.regexp_extract(F.col("_metadata.file_path"), r"([^/]+)$", 1))
         .withColumn("event_time", F.to_timestamp("event_time"))
         .withColumn("ingest_time", F.to_timestamp("ingest_time"))
     )
+    if filter_max_event_date and max_event_date is not None:
+        events = events.where(
+            F.col("event_time").isNull()
+            | (
+                F.to_date("event_time")
+                <= F.lit(max_event_date).cast("date")
+            )
+        )
+    return events
 
 
 def common_reject_reason(max_event_date: str | None = None) -> Column:
@@ -159,6 +169,7 @@ def clean_events(
     extra_reason=None,
     since_date: str | None = None,
     max_event_date: str | None = None,
+    filter_max_event_date: bool = False,
 ):
     """Bronze padho, reject alag, dedup karo. Return (clean_df, stats)."""
     t0 = time.time()
@@ -169,6 +180,7 @@ def clean_events(
         schema,
         since_date=since_date,
         max_event_date=max_event_date,
+        filter_max_event_date=filter_max_event_date,
     )
     valid, rejects = split_rejects(raw, extra_reason, max_event_date)
     valid = valid.cache()
@@ -291,17 +303,17 @@ def write_table(
 
 def read_bronze_events_paths(
     topic_dir: Path,
-    since_date: str,
+    since_date: str | None,
     max_event_date: str | None = None,
 ) -> list[str]:
-    lower = date.fromisoformat(since_date)
+    lower = date.fromisoformat(since_date) if since_date else None
     upper = date.fromisoformat(max_event_date) if max_event_date else None
     return [
         str(file_path)
         for partition in topic_dir.glob("dt=*")
         if partition.is_dir()
         and (partition_date := _partition_date(partition)) is not None
-        and partition_date >= lower
+        and (lower is None or partition_date >= lower)
         and (upper is None or partition_date <= upper)
         for file_path in partition.glob("*.jsonl.gz")
     ]

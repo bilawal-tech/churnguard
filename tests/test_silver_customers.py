@@ -2,11 +2,14 @@ import pytest
 
 pytest.importorskip("pyspark")
 
+import gzip
+import json
 from datetime import datetime
 
 from silver.common import dedup_by_event_id, split_rejects
 from silver.spark_session import build_spark
-from silver.tables.customers import build_dim_customer, impute_city
+from silver.tables.customers import build_customers, build_dim_customer, impute_city
+from silver.settings import SilverSettings
 
 
 @pytest.fixture(scope="module")
@@ -80,3 +83,168 @@ def test_dim_customer_keeps_profile_only_and_latest_profile(spark):
     assert set(rows) == {"C1", "C2"}
     assert rows["C1"]["age_band"] == "25-34"
     assert rows["C2"]["has_customer_event"] is False and rows["C2"]["has_profile"] is True
+
+
+def _write_bronze_events(settings, topic, rows_by_partition):
+    for partition_date, rows in rows_by_partition.items():
+        path = (
+            settings.bronze_dir
+            / "events"
+            / topic
+            / f"dt={partition_date}"
+            / "part-0.jsonl.gz"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(path, "wt", encoding="utf-8") as output:
+            for row in rows:
+                output.write(json.dumps(row) + "\n")
+
+
+def _customer_event(event_id, customer_id, event_time):
+    return {
+        "event_id": event_id,
+        "event_time": event_time,
+        "schema_version": "1.0",
+        "source": "fixture",
+        "ingest_time": event_time,
+        "customer_id": customer_id,
+        "signup_date": event_time[:10],
+        "region": "R1",
+        "city": "Lahore",
+        "segment": "prepaid",
+        "acquisition_channel": "retailer",
+        "device_type": "smartphone_android",
+        "initial_balance": 100.0,
+        "home_tower_id": "T1",
+    }
+
+
+def _profile_event(event_id, customer_id, event_time):
+    return {
+        "event_id": event_id,
+        "event_time": event_time,
+        "schema_version": "1.0",
+        "source": "fixture",
+        "ingest_time": event_time,
+        "customer_id": customer_id,
+        "profile_version": 1,
+        "age_band": "25-34",
+        "gender": "unknown",
+        "phone_masked": "xxx",
+        "cnic_masked": "xxx",
+        "language_pref": "Urdu",
+        "arpu_band": "mid",
+    }
+
+
+def _customer_settings(tmp_path):
+    silver = tmp_path / "silver"
+    return SilverSettings(
+        project_root=tmp_path,
+        bronze_dir=tmp_path / "bronze",
+        silver_dir=silver,
+        rejects_dir=silver / "_rejects",
+        dq_dir=silver / "_dq",
+        manifest_dir=silver / "_manifest",
+        logs_dir=silver / "_logs",
+        s3_bucket="fixture",
+        s3_region="fixture",
+        s3_raw_prefix="raw",
+    )
+
+
+def test_incremental_customer_and_profile_events_honor_max_event_date(
+    tmp_path, spark
+):
+    settings = _customer_settings(tmp_path)
+    spark.createDataFrame(
+        [("T1", "Lahore")], "tower_id string, city string"
+    ).write.parquet(str(settings.silver_dir / "dim_tower"))
+    _write_bronze_events(
+        settings,
+        "customer_events",
+        {
+            "2026-09-26": [
+                _customer_event("c1", "C1", "2026-09-26 10:00:00")
+            ],
+            "2026-09-27": [
+                _customer_event("c2", "C2", "2026-09-27 10:00:00"),
+                _customer_event(
+                    "c-after-in-partition",
+                    "C4",
+                    "2026-09-28 10:00:00",
+                ),
+            ],
+            "2026-09-28": [
+                _customer_event("c3", "C3", "2026-09-28 11:00:00")
+            ],
+        },
+    )
+    _write_bronze_events(
+        settings,
+        "profile_events",
+        {
+            "2026-09-26": [
+                _profile_event("p1", "C1", "2026-09-26 10:00:00")
+            ],
+            "2026-09-27": [
+                _profile_event("p2", "C2", "2026-09-27 10:00:00"),
+                _profile_event(
+                    "p-after-in-partition",
+                    "C4",
+                    "2026-09-28 10:00:00",
+                ),
+            ],
+            "2026-09-28": [
+                _profile_event("p3", "C3", "2026-09-28 11:00:00")
+            ],
+        },
+    )
+
+    build_customers(
+        spark,
+        settings,
+        live_mode=True,
+        max_event_date="2026-09-27",
+    )
+
+    customer_ids = {
+        row["event_id"]
+        for row in spark.read.parquet(
+            str(settings.silver_dir / "customer_events")
+        ).select("event_id").collect()
+    }
+    profile_ids = {
+        row["event_id"]
+        for row in spark.read.parquet(
+            str(settings.silver_dir / "profile_events")
+        ).select("event_id").collect()
+    }
+    dimension_ids = {
+        row["customer_id"]
+        for row in spark.read.parquet(
+            str(settings.silver_dir / "dim_customer")
+        ).select("customer_id").collect()
+    }
+    assert customer_ids == {"c1", "c2"}
+    assert profile_ids == {"p1", "p2"}
+    assert dimension_ids == {"C1", "C2"}
+
+    build_customers(
+        spark,
+        settings,
+        live_mode=False,
+        max_event_date="2026-09-27",
+    )
+    unbounded_customer_ids = {
+        row["event_id"]
+        for row in spark.read.parquet(
+            str(settings.silver_dir / "customer_events")
+        ).select("event_id").collect()
+    }
+    assert unbounded_customer_ids == {
+        "c1",
+        "c2",
+        "c3",
+        "c-after-in-partition",
+    }

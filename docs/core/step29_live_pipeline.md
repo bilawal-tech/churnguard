@@ -38,10 +38,17 @@ that cap. It reads the current simulator index and refuses an incomplete
 `run_state.json`. It plans one simulator/replay/consumer/bronze-sync pass, one
 Silver pass over the inclusive new-date range, and one pass of the scoring and
 UI stages for the final date. The simulator is configured with zero wait.
-**BLOCKER:** Silver `customer_events` and `profile_events` are full-history,
-non-partitioned rewrites and do not honor `--max-event-date`; catch-up execution
-is therefore refused until their history-write behavior can safely support an
-as-of range. The dry-run still prints every planned stage and this blocker.
+To execute after reviewing the plan:
+
+```powershell
+python -m live.run_live --catch-up-to 2026-10-02
+```
+
+In incremental mode, `customer_events` and `profile_events` are rebuilt from
+all Bronze history through the inclusive `--max-event-date`; `dim_customer` is
+then rebuilt from those capped tables. Other incremental fact outputs write
+only partitions in the requested date range, while derived Silver tables are
+rebuilt from the combined history.
 
 The runner checks for `data/ui/_demo_backup` and refuses to start while it
 exists. `data/live/run_state.json` records the in-progress stage so a later run
@@ -61,24 +68,31 @@ batches.
 
 ## WSL (Ubuntu-22.04)
 
-The orchestrator uses the existing WSL virtual environment and runs the
-following compute stages there; no Spark command is run by the Windows
-orchestrator itself:
+The Windows orchestrator invokes these compute stages through the existing
+WSL virtual environment. For a manual compute-only run, after simulator,
+replay, consumer, and bronze sync have completed, use:
 
 ```bash
 source ~/venvs/churnguard/bin/activate
 cd '/mnt/c/Users/HM Traders/Desktop/Netsol/Projects/churnguard'
-python -m silver.run --incremental --since-date 2026-09-28 --max-event-date 2026-09-28
-python -m gold.run --scoring --scoring-date 2026-09-28
-python -m churn_model.train --score-only --scoring-date 2026-09-28
-python -m tower_alerts.run --as-of-date 2026-09-28
-python -m tower_ml.train --score-only --as-of-date 2026-09-28
+python -m silver.run --incremental --since-date FIRST_NEW_DATE --max-event-date FINAL_DATE
+python -m gold.run --scoring --scoring-date FINAL_DATE
+python -m churn_model.train --score-only --scoring-date FINAL_DATE
+python -m tower_alerts.run --as-of-date FINAL_DATE
+python -m tower_ml.train --score-only --as-of-date FINAL_DATE
 ```
 
+Do not run these manually as well as the orchestrated catch-up. The
+orchestrator handles the Windows customer/tower UI tables after the WSL stages.
+Catch-up scores with the existing churn model; it does not retrain for newly
+available label cutoffs. To create updated training labels and retrain as a
+separate, deliberate operation, run `python -m gold.run` and then
+`python -m churn_model.train --scoring-date FINAL_DATE` in WSL.
+
 Run `python -m silver.verify_incremental` in WSL to compare a temporary
-incremental fact-table fixture with its full-build result. It starts local
-Spark and writes only inside a temporary directory; it was not run as part of
-this task.
+five-day full fixture with a two-day base plus a three-day incremental range,
+and verify an out-of-range partition survives. It starts local Spark and writes
+only inside a temporary directory; it was not run as part of this task.
 
 ## Stages and outputs
 
@@ -129,8 +143,8 @@ full-history read to preserve scores.
 - **BLOCKER:** S3/Kafka connectivity, WSL/Spark interoperability, installed
   model artifacts, and the real data/UI handoff were not executed or inferred.
   Verify them in the target environment before starting the live runner.
-- The Silver incremental/full equality verification script was added but not
-  run because Spark execution was explicitly prohibited.
+- The multi-day Silver equality/preservation verification was not run because
+  Spark execution was explicitly prohibited.
 
 No new towers or users are introduced. Simulator-internal lifecycle logic is
 unchanged. Existing internal ground-truth fields are not added as model

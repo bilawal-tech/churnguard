@@ -67,11 +67,21 @@ def build_customers(
     spark: SparkSession,
     settings: SilverSettings,
     live_mode: bool = False,
+    max_event_date: str | None = None,
 ) -> dict[str, dict]:
     dim_tower = spark.read.parquet(str(settings.silver_dir / "dim_tower"))
     results: dict[str, dict] = {}
+    incremental_max_date = max_event_date if live_mode else None
 
-    c, c_stats = clean_events(spark, settings, "customer_events", CUSTOMER_EVENTS_BRONZE, customer_reject_reason())
+    c, c_stats = clean_events(
+        spark,
+        settings,
+        "customer_events",
+        CUSTOMER_EVENTS_BRONZE,
+        customer_reject_reason(),
+        max_event_date=incremental_max_date,
+        filter_max_event_date=incremental_max_date is not None,
+    )
     c = c.withColumn("signup_date", F.to_date("signup_date")).withColumn("event_date", F.to_date("event_time"))
     c = impute_city(c, dim_tower)
     results["customer_events"] = write_table(
@@ -83,7 +93,14 @@ def build_customers(
         live_mode=live_mode,
     )
 
-    p, p_stats = clean_events(spark, settings, "profile_events", PROFILE_EVENTS_BRONZE)
+    p, p_stats = clean_events(
+        spark,
+        settings,
+        "profile_events",
+        PROFILE_EVENTS_BRONZE,
+        max_event_date=incremental_max_date,
+        filter_max_event_date=incremental_max_date is not None,
+    )
     p = p.withColumn("event_date", F.to_date("event_time"))
     results["profile_events"] = write_table(
         p,
