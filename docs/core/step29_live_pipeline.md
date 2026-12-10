@@ -26,6 +26,23 @@ more stage names; for example:
 python -m live.run_live --cycles 2 --skip-stage tower_ml tower_tables
 ```
 
+For a bounded, no-sleep catch-up, first inspect the full plan without executing
+any stages:
+
+```powershell
+python -m live.run_live --catch-up-to 2026-10-02 --dry-run
+```
+
+Catch-up is limited to 90 new calendar days by default; `--max-days` changes
+that cap. It reads the current simulator index and refuses an incomplete
+`run_state.json`. It plans one simulator/replay/consumer/bronze-sync pass, one
+Silver pass over the inclusive new-date range, and one pass of the scoring and
+UI stages for the final date. The simulator is configured with zero wait.
+**BLOCKER:** Silver `customer_events` and `profile_events` are full-history,
+non-partitioned rewrites and do not honor `--max-event-date`; catch-up execution
+is therefore refused until their history-write behavior can safely support an
+as-of range. The dry-run still prints every planned stage and this blocker.
+
 The runner checks for `data/ui/_demo_backup` and refuses to start while it
 exists. `data/live/run_state.json` records the in-progress stage so a later run
 can resume after a failed stage. `data/live/metrics.jsonl` is append-only.
@@ -65,15 +82,19 @@ this task.
 
 ## Stages and outputs
 
-Each orchestrator cycle runs: simulator (four live bands) -> JSONL replay ->
+Each normal orchestrator cycle runs: simulator (four live bands) -> JSONL replay ->
 Kafka consumer -> Windows `bronze_sync --since-date` -> WSL Silver incremental
 -> Gold scoring -> churn score-only -> WSL tower alerts and tower-ML scoring
 -> Windows customer tables -> Windows tower tables -> UI output verification.
 Every completed stage appends start/end timestamps, duration, event count, and
-throughput to `data/live/metrics.jsonl`. The final UI verification record also
-includes the latest event-to-UI latency when the event timestamps are
-available. Use `python -m live.report` for per-stage median/max duration and
-throughput.
+throughput to `data/live/metrics.jsonl`. Cycle timing is wall-clock based:
+`latency_seconds` is the interval from simulator completion to UI-data
+completion, while `total_cycle_seconds` is simulator start to UI-data
+completion. Simulator generation time excludes the configured
+`--seconds-per-day` wait; the intentional wait is reported separately.
+`ui_data` has no meaningful event throughput and reports `n/a`. The report
+continues to accept older metrics lines; old event-time-derived latency values
+are not used. Use `python -m live.report` for per-stage and cycle summaries.
 
 The historical batch commands remain their default modes. For Silver,
 `--incremental --since-date YYYY-MM-DD` lists only matching Bronze `dt=`
@@ -89,6 +110,9 @@ window in the available data. Live cycles score only: churn score-only loads
 `data/models/churn_model.joblib`, does not retrain, and atomically publishes
 `data/ui/churn_scores.parquet`. Rank-based zones are unchanged. Score-only mode
 does not calculate ROC-AUC, and the model is not retrained in live mode.
+Tower-ML score-only mode reads a 30-day feature window plus one context day
+when per-tower context is complete; sparse metrics/usage fall back to the
+full-history read to preserve scores.
 
 ## Blockers and limits
 

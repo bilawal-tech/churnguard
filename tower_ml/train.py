@@ -27,6 +27,8 @@ TRAIN_DAYS = 120
 TEST_DAYS = 60
 SPLIT_GAP_DAYS = 1
 OUTAGE_WINDOW_HOURS = 24
+SCORE_LOOKBACK_DAYS = 30
+SCORE_CONTEXT_DAYS = 1
 FEATURE_COLUMNS = [
     "latest_signal_dbm",
     "signal_slope_db_per_day",
@@ -708,14 +710,66 @@ def module_a_comparison(
     }
 
 
-def _read_usage_window(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+def _read_usage_window(
+    start: pd.Timestamp | None,
+    end: pd.Timestamp | None,
+) -> pd.DataFrame:
     return read_silver_parquet(
         SILVER_DIR,
         "fact_usage",
         columns=["tower_id", "event_date", "band", "dropped_calls"],
-        start_date=start.date(),
-        end_date=end.date(),
+        start_date=start.date() if start is not None else None,
+        end_date=end.date() if end is not None else None,
     )
+
+
+def _metric_columns() -> list[str]:
+    return [
+        "tower_id",
+        "event_date",
+        "event_time",
+        "health",
+        "signal_dbm",
+        "load",
+        "active_users",
+    ]
+
+
+def _read_score_metrics(
+    requested_date: date,
+    tower_ids: set,
+) -> pd.DataFrame:
+    start_date = requested_date - timedelta(
+        days=SCORE_LOOKBACK_DAYS + SCORE_CONTEXT_DAYS
+    )
+    metrics = read_silver_parquet(
+        SILVER_DIR,
+        "fact_tower_metrics",
+        columns=_metric_columns(),
+        start_date=start_date,
+        end_date=requested_date,
+    )
+    metrics["event_time"] = pd.to_datetime(metrics["event_time"], utc=True)
+    local_times = (
+        metrics["event_time"]
+        .dt.tz_convert("Asia/Karachi")
+        .dt.tz_localize(None)
+    )
+    context_start = pd.Timestamp(start_date)
+    context_end = context_start + pd.Timedelta(days=SCORE_CONTEXT_DAYS)
+    context_towers = set(
+        metrics.loc[
+            (local_times >= context_start) & (local_times < context_end),
+            "tower_id",
+        ].dropna()
+    )
+    if not tower_ids.issubset(context_towers):
+        metrics = read_silver_parquet(
+            SILVER_DIR,
+            "fact_tower_metrics",
+            columns=_metric_columns(),
+        )
+    return metrics
 
 
 def _save_model(model, model_name: str, feature_columns: list[str]) -> None:
@@ -736,30 +790,32 @@ def main(argv=None) -> None:
     parser.add_argument("--as-of-date")
     args = parser.parse_args(argv)
     requested_date = date.fromisoformat(args.as_of_date) if args.as_of_date else None
-    metrics = read_silver_parquet(
-        SILVER_DIR,
-        "fact_tower_metrics",
-        columns=[
-            "tower_id",
-            "event_date",
-            "event_time",
-            "health",
-            "signal_dbm",
-            "load",
-            "active_users",
-        ],
+    towers = pd.read_parquet(
+        SILVER_DIR / "dim_tower",
+        columns=["tower_id", "tower_type", "capacity_users"],
     )
+    if args.score_only and requested_date is not None:
+        metrics = _read_score_metrics(
+            requested_date,
+            set(towers["tower_id"].dropna()),
+        )
+    else:
+        metrics = read_silver_parquet(
+            SILVER_DIR,
+            "fact_tower_metrics",
+            columns=_metric_columns(),
+        )
     outages = read_silver_parquet(
         SILVER_DIR,
         "outages",
         columns=["outage_id", "tower_id", "start_time", "end_time", "cause"],
     )
-    towers = pd.read_parquet(
-        SILVER_DIR / "dim_tower",
-        columns=["tower_id", "tower_type", "capacity_users"],
-    )
-    history = pd.read_parquet(UI_DIR / "tower_alerts_history.parquet")
     tower_risk_a = pd.read_parquet(UI_DIR / "tower_risk.parquet")
+    history = (
+        None
+        if args.score_only
+        else pd.read_parquet(UI_DIR / "tower_alerts_history.parquet")
+    )
 
     metrics["event_time"] = pd.to_datetime(metrics["event_time"], utc=True)
     metrics["event_time"] = metrics["event_time"].dt.tz_convert("Asia/Karachi").dt.tz_localize(None)
@@ -775,8 +831,23 @@ def main(argv=None) -> None:
     else:
         usage_end = metrics["event_time"].max().normalize()
 
-    usage_start = metrics["event_time"].min().normalize() - pd.Timedelta(days=30)
+    if args.score_only and requested_date is not None:
+        usage_start = pd.Timestamp(requested_date) - pd.Timedelta(
+            days=SCORE_LOOKBACK_DAYS
+        )
+    else:
+        usage_start = (
+            metrics["event_time"].min().normalize()
+            - pd.Timedelta(days=SCORE_LOOKBACK_DAYS)
+        )
     usage = _read_usage_window(usage_start, usage_end)
+    if args.score_only and requested_date is not None:
+        usage_dates = pd.to_datetime(usage["event_date"]).dt.normalize()
+        usage_counts = usage.loc[
+            usage_dates >= usage_start.normalize()
+        ].groupby("tower_id").size()
+        if any(usage_counts.get(tower_id, 0) < 4 for tower_id in towers["tower_id"]):
+            usage = _read_usage_window(None, usage_end)
 
     if args.score_only:
         model_path = Path.cwd() / MODEL_OUTPUT_PATH

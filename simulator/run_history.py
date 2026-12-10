@@ -109,8 +109,8 @@ def main(argv=None):
     parser.add_argument("--reset", action="store_true")
     parser.add_argument("--test-rates", action="store_true")
     args = parser.parse_args(argv)
-    if args.live and args.seconds_per_day <= 0:
-        parser.error("--seconds-per-day must be greater than 0")
+    if args.live and args.seconds_per_day < 0:
+        parser.error("--seconds-per-day cannot be negative")
     if args.live and args.reset:
         parser.error("--reset cannot be combined with --live")
     if args.stop_after is not None and args.stop_after < 0:

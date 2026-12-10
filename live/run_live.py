@@ -84,9 +84,11 @@ def build_stage_commands(
     seconds_per_day: float,
     target_index: int,
     consumer_idle_ms: int = 30000,
+    since_date: str | None = None,
 ) -> dict[str, list[str] | None]:
     python = sys.executable
     wsl_project = _wsl_path(project_root)
+    silver_since_date = since_date or as_of_date
 
     def windows(module: str, *arguments: str) -> list[str]:
         return [python, "-m", module, *arguments]
@@ -111,7 +113,7 @@ def build_stage_commands(
         "bronze_sync": windows(
             "silver.bronze_sync",
             "--since-date",
-            as_of_date,
+            silver_since_date,
         ),
         "silver": _wsl_command(
             wsl_project,
@@ -119,7 +121,7 @@ def build_stage_commands(
             [
                 "--incremental",
                 "--since-date",
-                as_of_date,
+                silver_since_date,
                 "--max-event-date",
                 as_of_date,
             ],
@@ -174,6 +176,62 @@ def _target_index(index: int, history_days: int) -> int:
     boundary = history_days * 4
     start = max(index, boundary)
     return ((start // 4) + 1) * 4
+
+
+def _catch_up_plan(
+    config: dict,
+    state_index: int | None,
+    catch_up_date: date,
+    max_days: int,
+) -> dict:
+    if state_index is None:
+        raise StageError(
+            "catch-up",
+            "simulator state index is missing; initialize the simulator history first",
+            returncode=2,
+        )
+    history_end = int(config["history_days"]) * 4
+    if state_index < history_end:
+        raise StageError(
+            "catch-up",
+            "a completed historical simulator checkpoint is required; "
+            "catch-up will not regenerate or append the 180-day history",
+            returncode=2,
+        )
+
+    start_date = date.fromisoformat(str(config["start_date"]))
+    first_new_date = start_date + timedelta(days=state_index // 4)
+    target_index = (catch_up_date - start_date).days * 4 + 4
+    if target_index <= state_index:
+        raise StageError(
+            "catch-up",
+            f"target {catch_up_date.isoformat()} is not after the current simulator state "
+            f"({first_new_date.isoformat()})",
+            returncode=2,
+        )
+    days = (catch_up_date - first_new_date).days + 1
+    if days > max_days:
+        raise StageError(
+            "catch-up",
+            f"range {first_new_date.isoformat()}..{catch_up_date.isoformat()} "
+            f"contains {days} days; --max-days allows {max_days}",
+            returncode=2,
+        )
+    return {
+        "first_new_date": first_new_date.isoformat(),
+        "last_date": catch_up_date.isoformat(),
+        "days": days,
+        "start_index": state_index,
+        "target_index": target_index,
+    }
+
+
+def _catch_up_range_blockers() -> list[str]:
+    return [
+        "BLOCKER: Silver customer_events/profile_events ignore --max-event-date "
+        "and are full-history, non-partitioned rewrites; catch-up cannot guarantee "
+        "an as-of-range Silver result without changing their history-write behavior"
+    ]
 
 
 def _as_of_date(config: dict, target_index: int) -> str:
@@ -330,6 +388,12 @@ def _execute_cycle(
         latest_event_time = pending.get("latest_event_time")
         start_sizes = pending.get("raw_start_sizes")
         replay_sent_count = int(pending.get("replay_sent_count", 0))
+        simulator_started_at = pending.get("simulator_started_at")
+        simulator_ended_at = pending.get("simulator_ended_at")
+        simulator_generation_seconds = pending.get(
+            "simulator_generation_seconds"
+        )
+        intentional_wait_seconds = pending.get("intentional_wait_seconds")
     else:
         state_index = _state_index(project_root)
         history_end = int(config["history_days"]) * 4
@@ -346,6 +410,10 @@ def _execute_cycle(
         latest_event_time = None
         start_sizes = None
         replay_sent_count = 0
+        simulator_started_at = None
+        simulator_ended_at = None
+        simulator_generation_seconds = None
+        intentional_wait_seconds = None
         pending = None
 
     commands = build_stage_commands(
@@ -365,6 +433,10 @@ def _execute_cycle(
         "latest_event_time": latest_event_time,
         "raw_start_sizes": start_sizes,
         "replay_sent_count": replay_sent_count,
+        "simulator_started_at": simulator_started_at,
+        "simulator_ended_at": simulator_ended_at,
+        "simulator_generation_seconds": simulator_generation_seconds,
+        "intentional_wait_seconds": intentional_wait_seconds,
     }
     write_json_atomic(state_path, state)
 
@@ -380,6 +452,10 @@ def _execute_cycle(
         started = datetime.now(timezone.utc)
         timer = time.monotonic()
         if stage == "simulator":
+            simulator_started_at = started.isoformat()
+            state["simulator_started_at"] = simulator_started_at
+            start_index = _state_index(project_root)
+            state["simulator_start_index"] = start_index
             state["raw_start_sizes"] = _raw_file_sizes(project_root)
             write_json_atomic(state_path, state)
         if command is None:
@@ -396,6 +472,24 @@ def _execute_cycle(
                 state["raw_start_sizes"],
             )
             state["latest_event_time"] = latest.isoformat() if latest else None
+            simulator_ended_at = ended.isoformat()
+            state["simulator_ended_at"] = simulator_ended_at
+            bands = max(
+                0,
+                target_index - int(state.get("simulator_start_index") or 0),
+            )
+            intentional_wait_seconds = (
+                bands * seconds_per_day / 4
+                if int(state.get("simulator_start_index") or 0)
+                >= int(config["history_days"]) * 4
+                else 0.0
+            )
+            simulator_generation_seconds = max(
+                0.0,
+                seconds - intentional_wait_seconds,
+            )
+            state["intentional_wait_seconds"] = intentional_wait_seconds
+            state["simulator_generation_seconds"] = simulator_generation_seconds
         stage_event_count = state["events_count"]
         if stage == "replay":
             replay_sent_count = _summary_count(stage, output)
@@ -411,14 +505,36 @@ def _execute_cycle(
             "seconds": seconds,
             "events_count": stage_event_count,
             "events_per_sec": (
-                stage_event_count / seconds if seconds > 0 else None
+                stage_event_count / seconds
+                if seconds > 0 and stage != "ui_data"
+                else None
             ),
         }
-        if stage == "ui_data" and state["latest_event_time"]:
-            event_time = datetime.fromisoformat(state["latest_event_time"])
-            record["event_to_ui_seconds"] = (
-                ended - event_time
-            ).total_seconds()
+        if stage == "simulator":
+            record["simulator_started_at"] = simulator_started_at
+            record["simulator_ended_at"] = simulator_ended_at
+            record["simulator_generation_seconds"] = simulator_generation_seconds
+            record["intentional_wait_seconds"] = intentional_wait_seconds
+        if stage == "ui_data":
+            record["simulator_started_at"] = state.get("simulator_started_at")
+            record["simulator_ended_at"] = state.get("simulator_ended_at")
+            record["ui_data_ended_at"] = ended.isoformat()
+            record["latency_seconds"] = (
+                (
+                    ended
+                    - datetime.fromisoformat(state["simulator_ended_at"])
+                ).total_seconds()
+                if state.get("simulator_ended_at")
+                else None
+            )
+            record["total_cycle_seconds"] = (
+                (
+                    ended
+                    - datetime.fromisoformat(state["simulator_started_at"])
+                ).total_seconds()
+                if state.get("simulator_started_at")
+                else None
+            )
         _append_metric(metrics_path, record)
         if (
             stage == "consumer"
@@ -438,9 +554,211 @@ def _execute_cycle(
     print(f"Cycle {cycle} complete through {as_of_date}")
 
 
+def _execute_catch_up(
+    *,
+    project_root: Path,
+    plan: dict,
+    consumer_idle_ms: int,
+    skip_stages: set[str],
+    state_path: Path,
+    metrics_path: Path,
+    cycle: int,
+) -> None:
+    as_of_date = plan["last_date"]
+    commands = build_stage_commands(
+        project_root,
+        as_of_date,
+        0,
+        plan["target_index"],
+        consumer_idle_ms,
+        since_date=plan["first_new_date"],
+    )
+    state = {
+        "cycle": cycle,
+        "mode": "catch-up",
+        "status": "running",
+        "as_of_date": as_of_date,
+        "since_date": plan["first_new_date"],
+        "days": plan["days"],
+        "target_index": plan["target_index"],
+        "next_stage": 0,
+        "events_count": 0,
+        "latest_event_time": None,
+        "raw_start_sizes": None,
+        "replay_sent_count": 0,
+        "simulator_started_at": None,
+        "simulator_ended_at": None,
+    }
+    write_json_atomic(state_path, state)
+
+    for stage_index, stage in enumerate(STAGES):
+        if stage in skip_stages:
+            state["next_stage"] = stage_index + 1
+            write_json_atomic(state_path, state)
+            print(f"[{stage}] skipped")
+            continue
+
+        started = datetime.now(timezone.utc)
+        timer = time.monotonic()
+        if stage == "simulator":
+            state["simulator_started_at"] = started.isoformat()
+            state["raw_start_sizes"] = _raw_file_sizes(project_root)
+            write_json_atomic(state_path, state)
+        command = commands[stage]
+        if command is None:
+            output = ""
+            _verify_ui_outputs(project_root)
+        else:
+            output = _run_command(stage, command)
+        seconds = time.monotonic() - timer
+        ended = datetime.now(timezone.utc)
+
+        if stage == "simulator":
+            state["events_count"], latest = _new_event_summary(
+                project_root,
+                state["raw_start_sizes"],
+            )
+            state["latest_event_time"] = latest.isoformat() if latest else None
+            state["simulator_ended_at"] = ended.isoformat()
+
+        stage_event_count = state["events_count"]
+        replay_sent_count = int(state["replay_sent_count"])
+        if stage == "replay":
+            replay_sent_count = _summary_count(stage, output)
+            state["replay_sent_count"] = replay_sent_count
+            stage_event_count = replay_sent_count
+        elif stage == "consumer":
+            stage_event_count = _summary_count(stage, output)
+
+        record = {
+            "cycle": cycle,
+            "stage": stage,
+            "started_at": started.isoformat(),
+            "ended_at": ended.isoformat(),
+            "seconds": seconds,
+            "events_count": stage_event_count,
+            "events_per_sec": (
+                stage_event_count / seconds
+                if seconds > 0 and stage != "ui_data"
+                else None
+            ),
+        }
+        if stage == "simulator":
+            record.update(
+                {
+                    "simulator_started_at": state["simulator_started_at"],
+                    "simulator_ended_at": state["simulator_ended_at"],
+                    "simulator_generation_seconds": seconds,
+                    "intentional_wait_seconds": 0.0,
+                }
+            )
+        if stage == "ui_data":
+            record.update(
+                {
+                    "simulator_started_at": state["simulator_started_at"],
+                    "simulator_ended_at": state["simulator_ended_at"],
+                    "ui_data_ended_at": ended.isoformat(),
+                    "latency_seconds": (
+                        (
+                            ended
+                            - datetime.fromisoformat(
+                                state["simulator_ended_at"]
+                            )
+                        ).total_seconds()
+                        if state["simulator_ended_at"]
+                        else None
+                    ),
+                    "total_cycle_seconds": (
+                        (
+                            ended
+                            - datetime.fromisoformat(
+                                state["simulator_started_at"]
+                            )
+                        ).total_seconds()
+                        if state["simulator_started_at"]
+                        else None
+                    ),
+                }
+            )
+        _append_metric(metrics_path, record)
+
+        if (
+            stage == "consumer"
+            and stage_event_count == 0
+            and replay_sent_count > 0
+        ):
+            raise StageError(
+                "consumer",
+                f"consumer wrote 0 records but replay sent {replay_sent_count}",
+            )
+        state["next_stage"] = stage_index + 1
+        write_json_atomic(state_path, state)
+
+    state["status"] = "complete"
+    state["next_stage"] = 0
+    write_json_atomic(state_path, state)
+    print(
+        f"Catch-up complete from {plan['first_new_date']} through {as_of_date} "
+        f"({plan['days']} days)"
+    )
+
+
+def _print_catch_up_plan(
+    project_root: Path,
+    plan: dict,
+    consumer_idle_ms: int,
+    skip_stages: set[str],
+) -> None:
+    commands = build_stage_commands(
+        project_root,
+        plan["last_date"],
+        0,
+        plan["target_index"],
+        consumer_idle_ms,
+        since_date=plan["first_new_date"],
+    )
+    for stage in STAGES:
+        if stage in {
+            "simulator",
+            "replay",
+            "consumer",
+            "bronze_sync",
+            "silver",
+        }:
+            stage_start = plan["first_new_date"]
+            stage_end = plan["last_date"]
+            stage_days = plan["days"]
+        else:
+            stage_start = stage_end = plan["last_date"]
+            stage_days = 1
+        day_label = "day" if stage_days == 1 else "days"
+        prefix = (
+            f"[{stage}] {stage_start}..{stage_end} ({stage_days} {day_label})"
+        )
+        if stage in skip_stages:
+            print(f"{prefix}: skipped")
+        elif commands[stage] is None:
+            print(f"{prefix}: verify required UI Parquet files")
+        else:
+            print(f"{prefix}: {_render_command(commands[stage])}")
+    for blocker in _catch_up_range_blockers():
+        print(blocker)
+
+
+def _parse_iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid date {value!r}; expected YYYY-MM-DD"
+        ) from exc
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Run one or more live pipeline cycles")
     parser.add_argument("--cycles", type=int, default=1)
+    parser.add_argument("--catch-up-to", type=_parse_iso_date)
+    parser.add_argument("--max-days", type=int, default=90)
     parser.add_argument("--seconds-per-day", type=float, default=600)
     parser.add_argument("--consumer-idle-ms", type=int, default=30000)
     parser.add_argument(
@@ -454,8 +772,17 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.cycles < 1:
         parser.error("--cycles must be at least 1")
-    if args.seconds_per_day <= 0:
-        parser.error("--seconds-per-day must be greater than 0")
+    if args.catch_up_to is not None and args.max_days < 1:
+        parser.error("--max-days must be at least 1")
+    if args.catch_up_to is not None and args.cycles != 1:
+        parser.error("--catch-up-to cannot be combined with --cycles other than 1")
+    if args.seconds_per_day < 0 or (
+        args.seconds_per_day == 0 and args.catch_up_to is None
+    ):
+        parser.error(
+            "--seconds-per-day must be greater than 0 outside catch-up and "
+            "cannot be negative"
+        )
     if args.consumer_idle_ms < 0:
         parser.error("--consumer-idle-ms cannot be negative")
 
@@ -473,6 +800,57 @@ def main(argv=None) -> int:
     state_path = live_dir / "run_state.json"
     metrics_path = live_dir / "metrics.jsonl"
     skip_stages = {stage for group in args.skip_stage for stage in group}
+
+    if args.catch_up_to is not None:
+        try:
+            state_index = _state_index(project_root)
+            pending = _load_run_state(state_path)
+            if pending and pending.get("status") == "running":
+                raise StageError(
+                    "catch-up",
+                    "an incomplete live run_state exists; finish or resolve that "
+                    "cycle before catch-up",
+                    returncode=2,
+                )
+            plan = _catch_up_plan(
+                config,
+                state_index,
+                args.catch_up_to,
+                args.max_days,
+            )
+        except StageError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return exc.returncode
+
+        if args.dry_run:
+            _print_catch_up_plan(
+                project_root,
+                plan,
+                args.consumer_idle_ms,
+                skip_stages,
+            )
+            return 0
+
+        blockers = _catch_up_range_blockers()
+        if blockers:
+            print("\n".join(blockers), file=sys.stderr)
+            return 2
+        try:
+            _validate_preflight(project_root, skip_stages)
+            cycle = int(pending.get("cycle", 0)) + 1 if pending else 1
+            _execute_catch_up(
+                project_root=project_root,
+                plan=plan,
+                consumer_idle_ms=args.consumer_idle_ms,
+                skip_stages=skip_stages,
+                state_path=state_path,
+                metrics_path=metrics_path,
+                cycle=cycle,
+            )
+        except StageError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return exc.returncode
+        return 0
 
     if args.dry_run:
         state_index = _state_index(project_root)

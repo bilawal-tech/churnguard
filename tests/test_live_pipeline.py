@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -58,6 +59,150 @@ def test_dry_run_skip_stage_omits_its_command(tmp_path, monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "[tower_ml] skipped" in output
     assert "python -m tower_ml.train" not in output
+
+
+def test_catch_up_dry_run_prints_inclusive_plan_without_running_commands(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(run_live, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_live,
+        "load_config",
+        lambda: {"start_date": "2026-04-01", "history_days": 180},
+    )
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 720)
+    monkeypatch.setattr(
+        run_live.subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail("catch-up dry-run invoked a command"),
+    )
+
+    assert run_live.main(
+        [
+            "--catch-up-to",
+            "2026-09-30",
+            "--dry-run",
+            "--seconds-per-day",
+            "0",
+        ]
+    ) == 0
+
+    output = capsys.readouterr().out
+    assert "[simulator] 2026-09-28..2026-09-30 (3 days)" in output
+    assert "[silver] 2026-09-28..2026-09-30 (3 days)" in output
+    assert "--seconds-per-day 0" in output
+    assert "silver.bronze_sync --since-date 2026-09-28" in output
+    assert "silver.run --incremental --since-date 2026-09-28" in output
+    assert "--max-event-date 2026-09-30" in output
+    assert "gold.run --scoring --scoring-date 2026-09-30" in output
+    assert "[gold] 2026-09-30..2026-09-30 (1 day)" in output
+    assert "tower_ml.train --score-only --as-of-date 2026-09-30" in output
+    assert "BLOCKER: Silver customer_events/profile_events" in output
+
+
+def test_catch_up_rejects_range_over_limit(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_live, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_live,
+        "load_config",
+        lambda: {"start_date": "2026-04-01", "history_days": 180},
+    )
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 720)
+
+    assert run_live.main(
+        ["--catch-up-to", "2026-12-30", "--dry-run", "--max-days", "90"]
+    ) == 2
+    assert "contains 94 days; --max-days allows 90" in capsys.readouterr().err
+
+
+def test_catch_up_accepts_exact_day_limit():
+    plan = run_live._catch_up_plan(
+        {"start_date": "2026-04-01", "history_days": 180},
+        720,
+        date(2026, 12, 26),
+        90,
+    )
+
+    assert plan["days"] == 90
+    assert plan["first_new_date"] == "2026-09-28"
+    assert plan["last_date"] == "2026-12-26"
+
+
+def test_catch_up_refuses_incomplete_run_state(tmp_path, monkeypatch, capsys):
+    live_dir = tmp_path / "data" / "live"
+    live_dir.mkdir(parents=True)
+    (live_dir / "run_state.json").write_text(
+        '{"status":"running","cycle":1}', encoding="utf-8"
+    )
+    monkeypatch.setattr(run_live, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_live,
+        "load_config",
+        lambda: {"start_date": "2026-04-01", "history_days": 180},
+    )
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 720)
+
+    assert run_live.main(
+        ["--catch-up-to", "2026-09-30", "--dry-run"]
+    ) == 2
+    assert "incomplete live run_state exists" in capsys.readouterr().err
+
+
+def test_cycle_latency_uses_simulator_and_ui_wall_clock_timestamps(
+    tmp_path, monkeypatch
+):
+    fixed_times = iter(
+        datetime(2026, 9, 28, 12, 0, second, tzinfo=timezone.utc)
+        for second in (0, 10, 20, 30)
+    )
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(fixed_times).astimezone(tz)
+
+    monkeypatch.setattr(run_live, "datetime", FixedDateTime)
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 720)
+    monkeypatch.setattr(run_live, "_run_command", lambda *_args: "")
+    ui_dir = tmp_path / "data" / "ui"
+    ui_dir.mkdir(parents=True)
+    raw_dir = tmp_path / "data" / "raw"
+    raw_dir.mkdir(parents=True)
+    for topic in run_live.TOPICS:
+        (raw_dir / f"{topic}.jsonl").touch()
+    for filename in run_live.REQUIRED_UI_FILES:
+        (ui_dir / filename).touch()
+    skipped = set(run_live.STAGES) - {"simulator", "ui_data"}
+
+    run_live._execute_cycle(
+        project_root=tmp_path,
+        cycle=1,
+        config={
+            "start_date": "2026-04-01",
+            "history_days": 180,
+        },
+        seconds_per_day=600,
+        skip_stages=skipped,
+        state_path=tmp_path / "data" / "live" / "run_state.json",
+        metrics_path=tmp_path / "data" / "live" / "metrics.jsonl",
+    )
+
+    with (tmp_path / "data" / "live" / "metrics.jsonl").open(
+        encoding="utf-8"
+    ) as metrics_file:
+        records = [json.loads(line) for line in metrics_file]
+    simulator_record = next(
+        record for record in records if record["stage"] == "simulator"
+    )
+    ui_record = next(record for record in records if record["stage"] == "ui_data")
+    assert simulator_record["intentional_wait_seconds"] == 600
+    assert simulator_record["simulator_generation_seconds"] == 0
+    assert ui_record["latency_seconds"] == 20
+    assert ui_record["total_cycle_seconds"] == 30
+    assert ui_record["simulator_started_at"].endswith("12:00:00+00:00")
+    assert ui_record["simulator_ended_at"].endswith("12:00:10+00:00")
+    assert ui_record["ui_data_ended_at"].endswith("12:00:30+00:00")
+    assert ui_record["events_per_sec"] is None
 
 
 def test_demo_backup_guard_prevents_starting_live_run(tmp_path, monkeypatch, capsys):

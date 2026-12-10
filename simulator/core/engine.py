@@ -55,8 +55,8 @@ class Simulator:
         seconds_per_day=None,
         stop_at_index=None,
     ):
-        if seconds_per_day is not None and seconds_per_day <= 0:
-            raise ValueError("seconds_per_day must be greater than 0")
+        if seconds_per_day is not None and seconds_per_day < 0:
+            raise ValueError("seconds_per_day cannot be negative")
         if stop_at_index is not None and stop_at_index < 0:
             raise ValueError("stop_at_index cannot be negative")
         start = self.checkpoint.start()

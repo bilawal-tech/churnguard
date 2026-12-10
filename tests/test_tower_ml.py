@@ -550,3 +550,99 @@ def test_usage_loader_merges_incremental_sidecar_and_deduplicates(tmp_path, monk
 
     assert len(result) == 3
     assert result["dropped_calls"].sum() == 7
+
+
+def test_score_features_and_as_of_score_match_full_and_short_metric_windows():
+    import numpy as np
+    from tower_ml import train
+
+    as_of = pd.Timestamp("2026-02-10")
+    metric_rows = []
+    usage_rows = []
+    for day_index, event_date in enumerate(
+        pd.date_range("2026-01-01", as_of, freq="D")
+    ):
+        for band_index, hour in enumerate((0, 6, 12, 18)):
+            event_time = event_date.tz_localize("Asia/Karachi") + pd.Timedelta(
+                hours=hour
+            )
+            metric_rows.append(
+                {
+                    "tower_id": "T1",
+                    "event_date": event_date.date(),
+                    "event_time": event_time,
+                    "health": "DEGRADED" if day_index % 9 == 0 else "HEALTHY",
+                    "signal_dbm": -90 - day_index % 5,
+                    "load": 0.4 + (day_index % 4) / 10,
+                    "active_users": 80 + day_index,
+                }
+            )
+            usage_rows.append(
+                {
+                    "tower_id": "T1",
+                    "event_date": event_date,
+                    "band": ("Night", "Morning", "Afternoon", "Evening")[
+                        band_index
+                    ],
+                    "dropped_calls": day_index + band_index,
+                }
+            )
+    metrics = pd.DataFrame(metric_rows)
+    outages = pd.DataFrame(
+        [
+            {
+                "outage_id": "old",
+                "tower_id": "T1",
+                "start_time": pd.Timestamp("2025-12-01"),
+                "end_time": pd.Timestamp("2025-12-01 02:00"),
+            },
+            {
+                "outage_id": "recent",
+                "tower_id": "T1",
+                "start_time": pd.Timestamp("2026-02-01"),
+                "end_time": pd.Timestamp("2026-02-01 02:00"),
+            },
+        ]
+    )
+    towers = pd.DataFrame(
+        [{"tower_id": "T1", "tower_type": "4G", "capacity_users": 200}]
+    )
+    usage = pd.DataFrame(usage_rows)
+    short_start = as_of - pd.Timedelta(
+        days=train.SCORE_LOOKBACK_DAYS + train.SCORE_CONTEXT_DAYS
+    )
+    short_metrics = metrics.loc[
+        pd.to_datetime(metrics["event_date"]) >= short_start
+    ].copy()
+    short_usage = usage.loc[
+        pd.to_datetime(usage["event_date"]) >= as_of - pd.Timedelta(days=30)
+    ].copy()
+    full_dataset = train.make_dataset(
+        metrics, outages, towers, usage, scoring=True
+    )
+    short_dataset = train.make_dataset(
+        short_metrics, outages, towers, short_usage, scoring=True
+    )
+    full_latest = full_dataset.sort_values("band_end_time").tail(1)
+    short_latest = short_dataset.sort_values("band_end_time").tail(1)
+    pd.testing.assert_frame_equal(
+        full_latest[train.FEATURE_COLUMNS].reset_index(drop=True),
+        short_latest[train.FEATURE_COLUMNS].reset_index(drop=True),
+    )
+
+    from sklearn.linear_model import LogisticRegression
+
+    training = pd.DataFrame(
+        {
+            column: np.linspace(-1, 1, 4)
+            for column in train.NUMERIC_FEATURES
+        }
+    )
+    scorer = LogisticRegression().fit(training, [0, 0, 1, 1])
+    full_score = scorer.predict_proba(
+        full_latest[train.NUMERIC_FEATURES]
+    )[:, 1]
+    short_score = scorer.predict_proba(
+        short_latest[train.NUMERIC_FEATURES]
+    )[:, 1]
+    np.testing.assert_allclose(full_score, short_score)
