@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -33,7 +34,14 @@ def test_dry_run_prints_pipeline_in_order_without_running_commands(
     assert "silver.run --incremental --since-date 2026-09-28" in output
     assert "gold.run --scoring --scoring-date 2026-09-28" in output
     assert "churn_model.train --score-only --scoring-date 2026-09-28" in output
+    assert (
+        "ingestion.consumer --config config/config.yaml --idle-timeout-ms 30000"
+        in output
+    )
     assert "ui.customer_tables --as-of-date 2026-09-28" in output
+
+    assert run_live.main(["--dry-run", "--consumer-idle-ms", "45000"]) == 0
+    assert "--idle-timeout-ms 45000" in capsys.readouterr().out
 
 
 def test_dry_run_skip_stage_omits_its_command(tmp_path, monkeypatch, capsys):
@@ -73,6 +81,90 @@ def test_demo_backup_guard_prevents_starting_live_run(tmp_path, monkeypatch, cap
 def test_preflight_reports_missing_model_artifacts_before_any_cycle(tmp_path):
     with pytest.raises(run_live.StageError, match="BLOCKER"):
         run_live._validate_preflight(tmp_path, set())
+
+
+def _run_replay_consumer_cycle(tmp_path, monkeypatch, consumer_records):
+    summaries = {
+        "replay": "Total: sent 5, DLQ 0, skipped 0",
+        "consumer": (
+            "Batches: 1, records: "
+            f"{consumer_records}, DLQ: 0, S3 objects: 1"
+        ),
+    }
+    monkeypatch.setattr(
+        run_live,
+        "_run_command",
+        lambda stage, _command: summaries[stage],
+    )
+    run_live._execute_cycle(
+        project_root=tmp_path,
+        cycle=1,
+        config={},
+        seconds_per_day=600,
+        skip_stages=set(run_live.STAGES[3:]),
+        state_path=tmp_path / "data" / "live" / "run_state.json",
+        metrics_path=tmp_path / "data" / "live" / "metrics.jsonl",
+        pending={
+            "status": "running",
+            "target_index": 724,
+            "as_of_date": "2026-09-28",
+            "next_stage": 1,
+            "events_count": 5,
+        },
+    )
+    with (tmp_path / "data" / "live" / "metrics.jsonl").open(
+        encoding="utf-8"
+    ) as metrics_file:
+        return [json.loads(line) for line in metrics_file]
+
+
+def test_consumer_zero_records_after_replay_raises_stage_error(
+    tmp_path, monkeypatch
+):
+    summaries = {
+        "replay": "Total: sent 5, DLQ 0, skipped 0",
+        "consumer": "Batches: 0, records: 0, DLQ: 0, S3 objects: 0",
+    }
+    monkeypatch.setattr(
+        run_live,
+        "_run_command",
+        lambda stage, _command: summaries[stage],
+    )
+
+    with pytest.raises(
+        run_live.StageError,
+        match="consumer wrote 0 records but replay sent 5",
+    ):
+        run_live._execute_cycle(
+            project_root=tmp_path,
+            cycle=1,
+            config={},
+            seconds_per_day=600,
+            skip_stages=set(run_live.STAGES[3:]),
+            state_path=tmp_path / "data" / "live" / "run_state.json",
+            metrics_path=tmp_path / "data" / "live" / "metrics.jsonl",
+            pending={
+                "status": "running",
+                "target_index": 724,
+                "as_of_date": "2026-09-28",
+                "next_stage": 1,
+                "events_count": 5,
+            },
+        )
+    with (tmp_path / "data" / "live" / "metrics.jsonl").open(
+        encoding="utf-8"
+    ) as metrics_file:
+        records = [json.loads(line) for line in metrics_file]
+    assert [record["events_count"] for record in records] == [5, 0]
+
+
+def test_consumer_records_are_written_to_metrics_and_cycle_continues(
+    tmp_path, monkeypatch
+):
+    records = _run_replay_consumer_cycle(tmp_path, monkeypatch, 5)
+
+    assert [record["events_count"] for record in records] == [5, 5]
+    assert [record["stage"] for record in records] == ["replay", "consumer"]
 
 
 def test_atomic_parquet_replaces_complete_file_and_cleans_temp(tmp_path):

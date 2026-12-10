@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path, PureWindowsPath
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -82,6 +83,7 @@ def build_stage_commands(
     as_of_date: str,
     seconds_per_day: float,
     target_index: int,
+    consumer_idle_ms: int = 30000,
 ) -> dict[str, list[str] | None]:
     python = sys.executable
     wsl_project = _wsl_path(project_root)
@@ -99,7 +101,13 @@ def build_stage_commands(
             str(target_index),
         ),
         "replay": windows("ingestion.replay"),
-        "consumer": windows("ingestion.consumer"),
+        "consumer": windows(
+            "ingestion.consumer",
+            "--config",
+            "config/config.yaml",
+            "--idle-timeout-ms",
+            str(consumer_idle_ms),
+        ),
         "bronze_sync": windows(
             "silver.bronze_sync",
             "--since-date",
@@ -232,7 +240,7 @@ def _render_command(command: list[str]) -> str:
     return shlex.join(command)
 
 
-def _run_command(stage: str, command: list[str]) -> None:
+def _run_command(stage: str, command: list[str]) -> str:
     print(f"[{stage}] {_render_command(command)}")
     result = subprocess.run(
         command,
@@ -251,6 +259,23 @@ def _run_command(stage: str, command: list[str]) -> None:
             f"command exited with status {result.returncode}",
             result.returncode,
         )
+    return result.stdout or ""
+
+
+def _summary_count(stage: str, output: str) -> int:
+    patterns = {
+        "replay": r"^Total:\s*sent\s+(\d+)\b",
+        "consumer": r"^Batches:\s*\d+,\s*records:\s*(\d+)\b",
+    }
+    match = re.search(patterns[stage], output, re.MULTILINE)
+    if match is None:
+        expected = (
+            "Total: sent N"
+            if stage == "replay"
+            else "Batches: ..., records: N, ..."
+        )
+        raise StageError(stage, f"could not find summary line {expected!r}")
+    return int(match.group(1))
 
 
 def _verify_ui_outputs(project_root: Path) -> None:
@@ -291,6 +316,7 @@ def _execute_cycle(
     cycle: int,
     config: dict,
     seconds_per_day: float,
+    consumer_idle_ms: int = 30000,
     skip_stages: set[str],
     state_path: Path,
     metrics_path: Path,
@@ -303,6 +329,7 @@ def _execute_cycle(
         event_count = int(pending.get("events_count", 0))
         latest_event_time = pending.get("latest_event_time")
         start_sizes = pending.get("raw_start_sizes")
+        replay_sent_count = int(pending.get("replay_sent_count", 0))
     else:
         state_index = _state_index(project_root)
         history_end = int(config["history_days"]) * 4
@@ -318,6 +345,7 @@ def _execute_cycle(
         event_count = 0
         latest_event_time = None
         start_sizes = None
+        replay_sent_count = 0
         pending = None
 
     commands = build_stage_commands(
@@ -325,6 +353,7 @@ def _execute_cycle(
         as_of_date,
         seconds_per_day,
         target_index,
+        consumer_idle_ms,
     )
     state = {
         "cycle": cycle,
@@ -335,6 +364,7 @@ def _execute_cycle(
         "events_count": event_count,
         "latest_event_time": latest_event_time,
         "raw_start_sizes": start_sizes,
+        "replay_sent_count": replay_sent_count,
     }
     write_json_atomic(state_path, state)
 
@@ -353,9 +383,10 @@ def _execute_cycle(
             state["raw_start_sizes"] = _raw_file_sizes(project_root)
             write_json_atomic(state_path, state)
         if command is None:
+            output = ""
             _verify_ui_outputs(project_root)
         else:
-            _run_command(stage, command)
+            output = _run_command(stage, command)
         seconds = time.monotonic() - timer
         ended = datetime.now(timezone.utc)
 
@@ -365,15 +396,22 @@ def _execute_cycle(
                 state["raw_start_sizes"],
             )
             state["latest_event_time"] = latest.isoformat() if latest else None
+        stage_event_count = state["events_count"]
+        if stage == "replay":
+            replay_sent_count = _summary_count(stage, output)
+            state["replay_sent_count"] = replay_sent_count
+            stage_event_count = replay_sent_count
+        elif stage == "consumer":
+            stage_event_count = _summary_count(stage, output)
         record = {
             "cycle": cycle,
             "stage": stage,
             "started_at": started.isoformat(),
             "ended_at": ended.isoformat(),
             "seconds": seconds,
-            "events_count": state["events_count"],
+            "events_count": stage_event_count,
             "events_per_sec": (
-                state["events_count"] / seconds if seconds > 0 else None
+                stage_event_count / seconds if seconds > 0 else None
             ),
         }
         if stage == "ui_data" and state["latest_event_time"]:
@@ -382,6 +420,15 @@ def _execute_cycle(
                 ended - event_time
             ).total_seconds()
         _append_metric(metrics_path, record)
+        if (
+            stage == "consumer"
+            and stage_event_count == 0
+            and replay_sent_count > 0
+        ):
+            raise StageError(
+                "consumer",
+                f"consumer wrote 0 records but replay sent {replay_sent_count}",
+            )
         state["next_stage"] = stage_index + 1
         write_json_atomic(state_path, state)
 
@@ -395,6 +442,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Run one or more live pipeline cycles")
     parser.add_argument("--cycles", type=int, default=1)
     parser.add_argument("--seconds-per-day", type=float, default=600)
+    parser.add_argument("--consumer-idle-ms", type=int, default=30000)
     parser.add_argument(
         "--skip-stage",
         action="append",
@@ -408,6 +456,8 @@ def main(argv=None) -> int:
         parser.error("--cycles must be at least 1")
     if args.seconds_per_day <= 0:
         parser.error("--seconds-per-day must be greater than 0")
+    if args.consumer_idle_ms < 0:
+        parser.error("--consumer-idle-ms cannot be negative")
 
     project_root = ROOT
     if (project_root / "data" / "ui" / "_demo_backup").exists():
@@ -439,6 +489,7 @@ def main(argv=None) -> int:
                 as_of_date,
                 args.seconds_per_day,
                 target_index,
+                args.consumer_idle_ms,
             )
             for stage in STAGES:
                 if stage in skip_stages:
@@ -468,6 +519,7 @@ def main(argv=None) -> int:
             cycle=cycle,
             config=config,
             seconds_per_day=args.seconds_per_day,
+            consumer_idle_ms=args.consumer_idle_ms,
             skip_stages=skip_stages,
             state_path=state_path,
             metrics_path=metrics_path,
