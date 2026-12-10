@@ -18,8 +18,12 @@ def _run_dims(spark, cfg, **_):
     return {k: {"rows_out": v, "status": "-"} for k, v in build_dims(spark, cfg).items()}
 
 
-def _run_customers(spark, cfg, **_):
-    return build_customers(spark, cfg)
+def _run_customers(spark, cfg, **kwargs):
+    return build_customers(
+        spark,
+        cfg,
+        live_mode=kwargs.get("since_date") is not None,
+    )
 
 
 def _run_usage(spark, cfg, **kwargs):

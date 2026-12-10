@@ -210,8 +210,10 @@ def write_table(
     files=1,
     partition_by=None,
     incremental_since_date: str | None = None,
+    live_mode: bool = False,
 ):
     """Silver table likho, DQ + manifest json likho. Return dq dict."""
+    live_mode = live_mode or incremental_since_date is not None
     output = settings.silver_dir / table
     if incremental_since_date is not None:
         if not partition_by:
@@ -244,17 +246,29 @@ def write_table(
         dq["min_event_date"], dq["max_event_date"] = mm["a"], mm["b"]
 
     problems = []
-    if "dedup_pct" in dq and not (0.2 <= dq["dedup_pct"] <= 3.0):
-        problems.append(f"dedup_pct {dq['dedup_pct']} 0.2-3.0 ke bahar")
+    if "dedup_pct" in dq:
+        if live_mode and stats.get("bronze_rows", 0) < 1000:
+            dq["dedup_pct_check"] = "skipped: small sample"
+        elif not (0.2 <= dq["dedup_pct"] <= 3.0):
+            problems.append(f"dedup_pct {dq['dedup_pct']} 0.2-3.0 ke bahar")
     if stats.get("bronze_rows") and 100 * stats["rejects"] / stats["bronze_rows"] > 0.5:
         problems.append("rejects 0.5% se zyada")
     if (
         incremental_since_date is None
         and expected_distinct is not None
         and stats.get("rejects") == 0
-        and rows_out != expected_distinct
+        and (
+            rows_out < expected_distinct
+            if live_mode
+            else rows_out != expected_distinct
+        )
     ):
-        problems.append(f"rows_out {rows_out} != expected {expected_distinct}")
+        if live_mode:
+            problems.append(
+                f"rows_out {rows_out} < expected minimum {expected_distinct}"
+            )
+        else:
+            problems.append(f"rows_out {rows_out} != expected {expected_distinct}")
     dq["problems"] = problems
     dq["status"] = "FAIL" if problems else "PASS"
     if incremental_since_date is not None:

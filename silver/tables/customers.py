@@ -63,18 +63,36 @@ def build_dim_customer(cust: DataFrame, prof: DataFrame) -> DataFrame:
     return out.fillna(False, subset=["has_customer_event", "has_profile"])
 
 
-def build_customers(spark: SparkSession, settings: SilverSettings) -> dict[str, dict]:
+def build_customers(
+    spark: SparkSession,
+    settings: SilverSettings,
+    live_mode: bool = False,
+) -> dict[str, dict]:
     dim_tower = spark.read.parquet(str(settings.silver_dir / "dim_tower"))
     results: dict[str, dict] = {}
 
     c, c_stats = clean_events(spark, settings, "customer_events", CUSTOMER_EVENTS_BRONZE, customer_reject_reason())
     c = c.withColumn("signup_date", F.to_date("signup_date")).withColumn("event_date", F.to_date("event_time"))
     c = impute_city(c, dim_tower)
-    results["customer_events"] = write_table(c, settings, "customer_events", c_stats, EXPECTED_DISTINCT["customer_events"])
+    results["customer_events"] = write_table(
+        c,
+        settings,
+        "customer_events",
+        c_stats,
+        EXPECTED_DISTINCT["customer_events"],
+        live_mode=live_mode,
+    )
 
     p, p_stats = clean_events(spark, settings, "profile_events", PROFILE_EVENTS_BRONZE)
     p = p.withColumn("event_date", F.to_date("event_time"))
-    results["profile_events"] = write_table(p, settings, "profile_events", p_stats, EXPECTED_DISTINCT["profile_events"])
+    results["profile_events"] = write_table(
+        p,
+        settings,
+        "profile_events",
+        p_stats,
+        EXPECTED_DISTINCT["profile_events"],
+        live_mode=live_mode,
+    )
 
     cs = spark.read.parquet(str(settings.silver_dir / "customer_events"))
     ps = spark.read.parquet(str(settings.silver_dir / "profile_events"))

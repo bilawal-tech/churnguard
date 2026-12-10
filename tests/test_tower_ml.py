@@ -331,6 +331,128 @@ def test_tower_model_artifact_saves_fitted_model_for_score_only(tmp_path, monkey
     assert artifact["model"].predict_proba(features).shape == (4, 2)
 
 
+def test_main_score_only_writes_outputs_without_overwriting_training_files(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    import joblib
+    from sklearn.linear_model import LogisticRegression
+    from tower_ml import train
+
+    silver_dir = tmp_path / "silver"
+    tower_dir = silver_dir / "dim_tower"
+    tower_dir.mkdir(parents=True)
+    pd.DataFrame(
+        [{"tower_id": "T1", "tower_type": "4G", "capacity_users": 200}]
+    ).to_parquet(tower_dir / "part-0.parquet", index=False)
+
+    ui_dir = tmp_path / "ui"
+    ui_dir.mkdir()
+    pd.DataFrame(columns=["outage_id"]).to_parquet(
+        ui_dir / "tower_alerts_history.parquet",
+        index=False,
+    )
+    pd.DataFrame(columns=["tower_id", "severity"]).to_parquet(
+        ui_dir / "tower_risk.parquet",
+        index=False,
+    )
+    eval_path = ui_dir / "tower_ml_eval.json"
+    eval_path.write_text('{"training":"preserve"}', encoding="utf-8")
+    original_eval = eval_path.read_bytes()
+
+    model_path = tmp_path / "models" / "tower_model.joblib"
+    model_path.parent.mkdir(parents=True)
+    model = LogisticRegression().fit(
+        pd.DataFrame({"score_feature": [0.0, 1.0]}),
+        [0, 1],
+    )
+    joblib.dump(
+        {
+            "model": model,
+            "model_name": "fixture",
+            "feature_columns": ["score_feature"],
+        },
+        model_path,
+    )
+    original_model = model_path.read_bytes()
+
+    metrics = pd.DataFrame(
+        {
+            "tower_id": ["T1"],
+            "event_date": [pd.Timestamp("2026-09-28").date()],
+            "event_time": [pd.Timestamp("2026-09-28T08:00:00Z")],
+            "health": ["HEALTHY"],
+            "signal_dbm": [-85],
+            "load": [0.5],
+            "active_users": [50],
+        }
+    )
+    outages = pd.DataFrame(
+        {
+            "outage_id": ["O1"],
+            "tower_id": ["T1"],
+            "start_time": [pd.Timestamp("2026-09-28T07:00:00Z")],
+            "end_time": [pd.Timestamp("2026-09-28T09:00:00Z")],
+            "cause": ["hardware"],
+        }
+    )
+    usage = pd.DataFrame(
+        {
+            "tower_id": ["T1"],
+            "event_date": [pd.Timestamp("2026-09-28").date()],
+            "band": ["Morning"],
+            "dropped_calls": [1],
+        }
+    )
+    scoring_dataset = pd.DataFrame(
+        {
+            "tower_id": ["T1", "T2"],
+            "band_end_time": pd.to_datetime(
+                ["2026-09-28 06:00:00", "2026-09-28 12:00:00"]
+            ),
+            "score_feature": [0.0, 1.0],
+        }
+    )
+
+    def fake_read_silver_parquet(_silver, table, **_kwargs):
+        return {
+            "fact_tower_metrics": metrics,
+            "outages": outages,
+        }[table].copy()
+
+    monkeypatch.setattr(train, "SILVER_DIR", silver_dir)
+    monkeypatch.setattr(train, "UI_DIR", ui_dir)
+    monkeypatch.setattr(train, "MODEL_OUTPUT_PATH", model_path)
+    monkeypatch.setattr(train, "read_silver_parquet", fake_read_silver_parquet)
+    monkeypatch.setattr(
+        train,
+        "_read_usage_window",
+        lambda _start, _end: usage.copy(),
+    )
+    monkeypatch.setattr(
+        train,
+        "make_dataset",
+        lambda *_args, **_kwargs: scoring_dataset.copy(),
+    )
+
+    train.main(["--score-only", "--as-of-date", "2026-09-28"])
+
+    risk_path = ui_dir / "tower_risk_ml.parquet"
+    combined_path = ui_dir / "tower_alerts_combined.parquet"
+    assert risk_path.is_file()
+    assert combined_path.is_file()
+    assert len(pd.read_parquet(risk_path)) == 2
+    assert len(pd.read_parquet(combined_path)) == 2
+    assert model_path.read_bytes() == original_model
+    assert eval_path.read_bytes() == original_eval
+    output = capsys.readouterr().out
+    assert "Scored 2 towers as of 2026-09-28" in output
+    assert "Combined rows: 2" in output
+    assert "ML test rows:" not in output
+    assert "Best model:" not in output
+
+
 def _write_usage_partition(root, event_date, rows):
     partition = root / f"event_date={event_date}"
     partition.mkdir(parents=True, exist_ok=True)

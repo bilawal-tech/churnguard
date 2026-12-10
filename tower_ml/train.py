@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 from datetime import date, datetime, time as datetime_time, timedelta
 import joblib
 from pathlib import Path
@@ -17,7 +16,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.ensemble import HistGradientBoostingClassifier
 
-from live.atomic import write_parquet_atomic
+from live.atomic import write_json_atomic, write_parquet_atomic
 from live.io import read_silver_parquet
 
 SILVER_DIR = Path("data/silver")
@@ -812,13 +811,6 @@ def main(argv=None) -> None:
             selected_scores,
             as_of_date,
         )
-        evaluation = {
-            "mode": "score_only",
-            "scoring_date": as_of_date.date().isoformat(),
-            "scoring_rows": len(dataset),
-            "model": artifact["model_name"],
-        }
-        model_name = artifact["model_name"]
     else:
         dataset = make_dataset(metrics, outages, towers, usage)
         train, test = time_split(dataset)
@@ -856,13 +848,16 @@ def main(argv=None) -> None:
         UI_DIR / "tower_alerts_combined.parquet",
         index=False,
     )
-    (UI_DIR / "tower_ml_eval.json").write_text(
-        json.dumps(evaluation, indent=2),
-        encoding="utf-8",
-    )
-    print(f"ML test rows: {len(test)}")
-    print(f"Best model: {model_name}")
-    print(f"ML risk rows: {len(tower_risk_ml)}")
+    if args.score_only:
+        print(
+            f"Scored {len(tower_risk_ml)} towers as of "
+            f"{as_of_date.date().isoformat()}"
+        )
+    else:
+        write_json_atomic(UI_DIR / "tower_ml_eval.json", evaluation)
+        print(f"ML test rows: {len(test)}")
+        print(f"Best model: {model_name}")
+        print(f"ML risk rows: {len(tower_risk_ml)}")
     print(f"Combined rows: {len(tower_alerts_combined)}")
 
 
