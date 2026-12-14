@@ -34,15 +34,27 @@ python -m live.run_live --catch-up-to 2026-10-02 --dry-run
 ```
 
 Catch-up is limited to 90 new calendar days by default; `--max-days` changes
-that cap. It reads the current simulator index and refuses an incomplete
-`run_state.json`. It plans one simulator/replay/consumer/bronze-sync pass, one
-Silver pass over the inclusive new-date range, and one pass of the scoring and
-UI stages for the final date. The simulator is configured with zero wait.
+that cap. It plans one simulator/replay/consumer/bronze-sync pass, one Silver
+pass over the inclusive new-date range, and one pass of the scoring and UI
+stages for the final date. The simulator is configured with zero wait.
 To execute after reviewing the plan:
 
 ```powershell
 python -m live.run_live --catch-up-to 2026-10-02
 ```
+
+### Resuming an interrupted catch-up
+
+The runner saves `mode`, `catch_up_from`, `catch_up_to`, `days`,
+`target_index`, and `next_stage` in `data/live/run_state.json`. If a catch-up
+stops, rerun it with the same `--catch-up-to`; use `--dry-run` first to inspect
+the resume point. Stages before `next_stage` are not repeated. The
+runner resumes the saved inclusive range and date-specific scoring stages.
+Changing `--catch-up-to`, or having an incomplete non-catch-up cycle, remains
+blocked. Older catch-up state using `since_date` and `as_of_date` is accepted
+when its saved range is usable. If the start date cannot be recovered, the
+runner reports a blocker instead of guessing; add the original `catch_up_from`
+(or legacy `since_date`) and rerun the same target.
 
 In incremental mode, `customer_events` and `profile_events` are rebuilt from
 all Bronze history through the inclusive `--max-event-date`; `dim_customer` is

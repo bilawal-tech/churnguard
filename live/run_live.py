@@ -226,6 +226,146 @@ def _catch_up_plan(
     }
 
 
+def _resume_catch_up_plan(
+    config: dict,
+    pending: dict,
+    state_index: int | None,
+    catch_up_date: date,
+) -> dict:
+    if pending.get("mode") not in {"catch_up", "catch-up"}:
+        raise StageError(
+            "catch-up",
+            "an incomplete live run_state exists; finish or resolve that "
+            "cycle before catch-up",
+            returncode=2,
+        )
+
+    start = date.fromisoformat(str(config["start_date"]))
+    try:
+        stored_end = pending.get("catch_up_to") or pending.get("as_of_date")
+        if stored_end is None and pending.get("target_index") is not None:
+            stored_end = _as_of_date(config, int(pending["target_index"]))
+        if stored_end is None:
+            raise ValueError("missing catch-up end date")
+        last_date = date.fromisoformat(str(stored_end))
+        target_index = int(
+            pending.get("target_index")
+            or ((last_date - start).days * 4 + 4)
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StageError(
+            "catch-up",
+            "BLOCKER: incomplete catch-up state is missing a usable "
+            "catch_up_to/as_of_date; provide the original catch_up_to "
+            "(or as_of_date) and, if unavailable, target_index in "
+            "data/live/run_state.json",
+            returncode=2,
+        ) from exc
+
+    if last_date != catch_up_date:
+        raise StageError(
+            "catch-up",
+            f"incomplete catch-up targets {last_date.isoformat()}, not "
+            f"{catch_up_date.isoformat()}; resume only with the original "
+            "--catch-up-to date",
+            returncode=2,
+        )
+
+    expected_target = (last_date - start).days * 4 + 4
+    if target_index != expected_target:
+        raise StageError(
+            "catch-up",
+            "BLOCKER: catch-up target_index does not match its saved "
+            "catch_up_to/as_of_date and configured start_date",
+            returncode=2,
+        )
+
+    first_date_value = pending.get("catch_up_from") or pending.get("since_date")
+    saved_days = pending.get("days")
+    if saved_days is not None:
+        try:
+            saved_days = int(saved_days)
+            if saved_days < 1:
+                raise ValueError
+        except (TypeError, ValueError) as exc:
+            raise StageError(
+                "catch-up",
+                "BLOCKER: saved catch-up days must be a positive integer; "
+                "provide catch_up_from in data/live/run_state.json",
+                returncode=2,
+            ) from exc
+    if first_date_value is None and saved_days is not None:
+        first_date_value = (
+            last_date - timedelta(days=saved_days - 1)
+        ).isoformat()
+    if (
+        first_date_value is None
+        and state_index is not None
+        and pending.get("simulator_started_at") is None
+        and pending.get("raw_start_sizes") is None
+    ):
+        try:
+            next_stage = int(pending.get("next_stage", 0))
+        except (TypeError, ValueError) as exc:
+            raise StageError(
+                "catch-up",
+                "BLOCKER: next_stage in run_state.json is not an integer",
+                returncode=2,
+            ) from exc
+        if next_stage == 0 and state_index < target_index:
+            first_date_value = (
+                start + timedelta(days=state_index // 4)
+            ).isoformat()
+    if first_date_value is None:
+        raise StageError(
+            "catch-up",
+            "BLOCKER: cannot safely recover the catch-up start date from "
+            "run_state.json; provide catch_up_from (or legacy since_date), "
+            "or a saved days value, in data/live/run_state.json",
+            returncode=2,
+        )
+
+    try:
+        first_date = date.fromisoformat(str(first_date_value))
+    except ValueError as exc:
+        raise StageError(
+            "catch-up",
+            "BLOCKER: saved catch_up_from/since_date is not a valid "
+            "YYYY-MM-DD date",
+            returncode=2,
+        ) from exc
+    days = (last_date - first_date).days + 1
+    if days < 1 or (saved_days is not None and int(saved_days) != days):
+        raise StageError(
+            "catch-up",
+            "BLOCKER: saved catch-up range and days do not agree; verify "
+            "catch_up_from, catch_up_to, and days in data/live/run_state.json",
+            returncode=2,
+        )
+    try:
+        next_stage = int(pending.get("next_stage", 0))
+    except (TypeError, ValueError) as exc:
+        raise StageError(
+            "catch-up",
+            "BLOCKER: next_stage in run_state.json is not an integer",
+            returncode=2,
+        ) from exc
+    if next_stage < 0 or next_stage > len(STAGES):
+        raise StageError(
+            "catch-up",
+            "BLOCKER: next_stage in run_state.json is outside the stage list",
+            returncode=2,
+        )
+    return {
+        "first_new_date": first_date.isoformat(),
+        "last_date": last_date.isoformat(),
+        "days": days,
+        "start_index": state_index,
+        "target_index": target_index,
+        "next_stage": next_stage,
+    }
+
+
 def _as_of_date(config: dict, target_index: int) -> str:
     start = date.fromisoformat(str(config["start_date"]))
     last_band_day = (target_index - 1) // 4
@@ -555,6 +695,7 @@ def _execute_catch_up(
     state_path: Path,
     metrics_path: Path,
     cycle: int,
+    pending: dict | None = None,
 ) -> None:
     as_of_date = plan["last_date"]
     commands = build_stage_commands(
@@ -565,25 +706,31 @@ def _execute_catch_up(
         consumer_idle_ms,
         since_date=plan["first_new_date"],
     )
-    state = {
+    state = dict(pending or {})
+    state.update({
         "cycle": cycle,
-        "mode": "catch-up",
+        "mode": "catch_up",
         "status": "running",
         "as_of_date": as_of_date,
+        "catch_up_from": plan["first_new_date"],
+        "catch_up_to": as_of_date,
         "since_date": plan["first_new_date"],
         "days": plan["days"],
         "target_index": plan["target_index"],
-        "next_stage": 0,
-        "events_count": 0,
-        "latest_event_time": None,
-        "raw_start_sizes": None,
-        "replay_sent_count": 0,
-        "simulator_started_at": None,
-        "simulator_ended_at": None,
-    }
+        "next_stage": int((pending or {}).get("next_stage", 0)),
+        "events_count": int((pending or {}).get("events_count", 0)),
+        "latest_event_time": (pending or {}).get("latest_event_time"),
+        "raw_start_sizes": (pending or {}).get("raw_start_sizes"),
+        "replay_sent_count": int((pending or {}).get("replay_sent_count", 0)),
+        "simulator_started_at": (pending or {}).get("simulator_started_at"),
+        "simulator_ended_at": (pending or {}).get("simulator_ended_at"),
+    })
     write_json_atomic(state_path, state)
 
-    for stage_index, stage in enumerate(STAGES):
+    replay_sent_before_retry = int(state["replay_sent_count"])
+    replay_retry_returned_zero = False
+    for stage_index in range(state["next_stage"], len(STAGES)):
+        stage = STAGES[stage_index]
         if stage in skip_stages:
             state["next_stage"] = stage_index + 1
             write_json_atomic(state_path, state)
@@ -617,6 +764,9 @@ def _execute_catch_up(
         replay_sent_count = int(state["replay_sent_count"])
         if stage == "replay":
             replay_sent_count = _summary_count(stage, output)
+            if replay_sent_count == 0 and replay_sent_before_retry > 0:
+                replay_sent_count = replay_sent_before_retry
+                replay_retry_returned_zero = True
             state["replay_sent_count"] = replay_sent_count
             stage_event_count = replay_sent_count
         elif stage == "consumer":
@@ -678,6 +828,7 @@ def _execute_catch_up(
             stage == "consumer"
             and stage_event_count == 0
             and replay_sent_count > 0
+            and not replay_retry_returned_zero
         ):
             raise StageError(
                 "consumer",
@@ -700,6 +851,7 @@ def _print_catch_up_plan(
     plan: dict,
     consumer_idle_ms: int,
     skip_stages: set[str],
+    next_stage: int = 0,
 ) -> None:
     commands = build_stage_commands(
         project_root,
@@ -709,7 +861,19 @@ def _print_catch_up_plan(
         consumer_idle_ms,
         since_date=plan["first_new_date"],
     )
-    for stage in STAGES:
+    if next_stage:
+        resume_stage = (
+            STAGES[next_stage] if next_stage < len(STAGES) else "finalization"
+        )
+        print(
+            f"RESUME from stage {resume_stage}, range "
+            f"{plan['first_new_date']}..{plan['last_date']} "
+            f"({plan['days']} days)"
+        )
+    for stage_index, stage in enumerate(STAGES):
+        if stage_index < next_stage:
+            print(f"[{stage}] before resume point (not rerun)")
+            continue
         if stage in {
             "simulator",
             "replay",
@@ -792,25 +956,36 @@ def main(argv=None) -> int:
     skip_stages = {stage for group in args.skip_stage for stage in group}
 
     if args.catch_up_to is not None:
+        resume = False
         try:
             state_index = _state_index(project_root)
             pending = _load_run_state(state_path)
             if pending and pending.get("status") == "running":
-                raise StageError(
-                    "catch-up",
-                    "an incomplete live run_state exists; finish or resolve that "
-                    "cycle before catch-up",
-                    returncode=2,
+                plan = _resume_catch_up_plan(
+                    config,
+                    pending,
+                    state_index,
+                    args.catch_up_to,
                 )
-            plan = _catch_up_plan(
-                config,
-                state_index,
-                args.catch_up_to,
-                args.max_days,
-            )
+                resume = True
+            else:
+                plan = _catch_up_plan(
+                    config,
+                    state_index,
+                    args.catch_up_to,
+                    args.max_days,
+                )
         except StageError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return exc.returncode
+
+        if resume and plan["days"] > args.max_days:
+            print(
+                f"ERROR: Stage 'catch-up' failed: saved range contains "
+                f"{plan['days']} days; --max-days allows {args.max_days}",
+                file=sys.stderr,
+            )
+            return 2
 
         if args.dry_run:
             _print_catch_up_plan(
@@ -818,12 +993,17 @@ def main(argv=None) -> int:
                 plan,
                 args.consumer_idle_ms,
                 skip_stages,
+                next_stage=plan.get("next_stage", 0) if resume else 0,
             )
             return 0
 
         try:
             _validate_preflight(project_root, skip_stages)
-            cycle = int(pending.get("cycle", 0)) + 1 if pending else 1
+            cycle = (
+                int(pending["cycle"])
+                if resume
+                else (int(pending.get("cycle", 0)) + 1 if pending else 1)
+            )
             _execute_catch_up(
                 project_root=project_root,
                 plan=plan,
@@ -832,6 +1012,7 @@ def main(argv=None) -> int:
                 state_path=state_path,
                 metrics_path=metrics_path,
                 cycle=cycle,
+                pending=pending if resume else None,
             )
         except StageError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)

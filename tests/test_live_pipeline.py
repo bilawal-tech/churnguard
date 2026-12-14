@@ -157,6 +157,179 @@ def test_catch_up_refuses_incomplete_run_state(tmp_path, monkeypatch, capsys):
     assert "incomplete live run_state exists" in capsys.readouterr().err
 
 
+def _write_interrupted_catch_up_state(path, **updates):
+    state = {
+        "cycle": 6,
+        "mode": "catch-up",
+        "status": "running",
+        "as_of_date": "2026-12-10",
+        "since_date": "2026-11-13",
+        "days": 28,
+        "target_index": 1016,
+        "next_stage": 1,
+        "events_count": 2985779,
+        "latest_event_time": "2026-12-10T18:00:00+00:00",
+        "replay_sent_count": 5,
+        "simulator_started_at": "2026-12-12T03:43:16+00:00",
+        "simulator_ended_at": "2026-12-12T04:15:13+00:00",
+    }
+    state.update(updates)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state), encoding="utf-8")
+    return state
+
+
+def test_catch_up_resumes_saved_range_without_rerunning_simulator(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(run_live, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_live,
+        "load_config",
+        lambda: {"start_date": "2026-04-01", "history_days": 180},
+    )
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 1016)
+
+    state_path = tmp_path / "data" / "live" / "run_state.json"
+    _write_interrupted_catch_up_state(state_path)
+    ui_dir = tmp_path / "data" / "ui"
+    ui_dir.mkdir(parents=True)
+    for filename in run_live.REQUIRED_UI_FILES:
+        (ui_dir / filename).touch()
+    model_dir = tmp_path / "data" / "models"
+    model_dir.mkdir(parents=True)
+    (model_dir / "churn_model.joblib").touch()
+    (model_dir / "tower_model.joblib").touch()
+
+    modules = []
+
+    def fake_subprocess_run(command, **_kwargs):
+        if command[0] == sys.executable:
+            module = command[2]
+        else:
+            module = command[-1].split("python -m ", 1)[1].split()[0]
+        modules.append(module)
+        stdout = ""
+        if module == "ingestion.replay":
+            stdout = "Total: sent 0, DLQ 0, skipped 0"
+        elif module == "ingestion.consumer":
+            stdout = "Batches: 0, records: 0, DLQ: 0, S3 objects: 0"
+        elif module == "silver.bronze_sync":
+            assert command[command.index("--since-date") + 1] == "2026-11-13"
+        elif module == "silver.run":
+            assert "--since-date 2026-11-13" in command[-1]
+            assert "--max-event-date 2026-12-10" in command[-1]
+        elif module in {"gold.run", "churn_model.train"}:
+            assert "2026-12-10" in command[-1]
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(run_live.subprocess, "run", fake_subprocess_run)
+    assert run_live.main(["--catch-up-to", "2026-12-10"]) == 0
+
+    assert modules == [
+        "ingestion.replay",
+        "ingestion.consumer",
+        "silver.bronze_sync",
+        "silver.run",
+        "gold.run",
+        "churn_model.train",
+        "tower_alerts.run",
+        "tower_ml.train",
+        "ui.customer_tables",
+        "tower_tables.run",
+    ]
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["status"] == "complete"
+    assert state["mode"] == "catch_up"
+    assert state["catch_up_from"] == "2026-11-13"
+    assert state["catch_up_to"] == "2026-12-10"
+    assert state["replay_sent_count"] == 5
+    metrics_path = tmp_path / "data" / "live" / "metrics.jsonl"
+    records = [
+        json.loads(line)
+        for line in metrics_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [record["events_count"] for record in records[:2]] == [5, 0]
+    assert "Catch-up complete from 2026-11-13 through 2026-12-10" in (
+        capsys.readouterr().out
+    )
+
+
+def test_catch_up_resume_dry_run_shows_remaining_plan(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_live, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_live,
+        "load_config",
+        lambda: {"start_date": "2026-04-01", "history_days": 180},
+    )
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 1016)
+    state_path = tmp_path / "data" / "live" / "run_state.json"
+    _write_interrupted_catch_up_state(state_path)
+    monkeypatch.setattr(
+        run_live.subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail("resume dry-run invoked a command"),
+    )
+
+    assert run_live.main(
+        ["--catch-up-to", "2026-12-10", "--dry-run"]
+    ) == 0
+    output = capsys.readouterr().out
+    assert "RESUME from stage replay, range 2026-11-13..2026-12-10 (28 days)" in output
+    assert "[simulator] before resume point (not rerun)" in output
+    assert "[replay] 2026-11-13..2026-12-10 (28 days)" in output
+
+
+def test_catch_up_resume_rejects_different_target_date(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_live, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_live,
+        "load_config",
+        lambda: {"start_date": "2026-04-01", "history_days": 180},
+    )
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 1016)
+    _write_interrupted_catch_up_state(
+        tmp_path / "data" / "live" / "run_state.json"
+    )
+    monkeypatch.setattr(
+        run_live.subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail("mismatched resume invoked a command"),
+    )
+
+    assert run_live.main(["--catch-up-to", "2026-12-11"]) == 2
+    assert "resume only with the original --catch-up-to date" in capsys.readouterr().err
+
+
+def test_catch_up_resume_without_saved_range_reports_blocker(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(run_live, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_live,
+        "load_config",
+        lambda: {"start_date": "2026-04-01", "history_days": 180},
+    )
+    monkeypatch.setattr(run_live, "_state_index", lambda _root: 1016)
+    state_path = tmp_path / "data" / "live" / "run_state.json"
+    _write_interrupted_catch_up_state(
+        state_path,
+        since_date=None,
+        days=None,
+    )
+    monkeypatch.setattr(
+        run_live.subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail("range-less resume invoked a command"),
+    )
+
+    assert run_live.main(["--catch-up-to", "2026-12-10"]) == 2
+    error = capsys.readouterr().err
+    assert "BLOCKER: cannot safely recover the catch-up start date" in error
+    assert "catch_up_from" in error
+    assert "days" in error
+
+
 def test_catch_up_executes_ordered_stages_with_fake_subprocess(
     tmp_path, monkeypatch
 ):
@@ -235,7 +408,9 @@ def test_catch_up_executes_ordered_stages_with_fake_subprocess(
         )
     )
     assert state["status"] == "complete"
-    assert state["mode"] == "catch-up"
+    assert state["mode"] == "catch_up"
+    assert state["catch_up_from"] == "2026-09-28"
+    assert state["catch_up_to"] == "2026-09-30"
     assert state["since_date"] == "2026-09-28"
     assert state["as_of_date"] == "2026-09-30"
     with (tmp_path / "data" / "live" / "metrics.jsonl").open(
