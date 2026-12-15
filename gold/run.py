@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date, timedelta
+from datetime import date
 from functools import reduce
 
 from pyspark.sql import functions as F
@@ -12,6 +12,7 @@ from gold.labels import (
     LABEL_WINDOW_DAYS,
     active_customers_at_cutoff,
     build_churn_labels,
+    eligible_cutoff_dates,
 )
 from gold.settings import SCORING_CUTOFF_DATE, load_gold_settings
 from silver.common import read_silver_table
@@ -68,20 +69,24 @@ def main() -> None:
             print(f"Wrote {scoring.count()} active scoring rows to {output}")
             return
 
-        max_date = read("fact_usage").agg(F.max("event_date")).first()[0]
-        latest_label_date = (
-            date.fromisoformat(str(max_date)[:10]) - timedelta(days=LABEL_WINDOW_DAYS)
+        max_date = fact_usage.agg(F.max("event_date")).first()[0]
+        cutoff_dates = eligible_cutoff_dates(max_date)
+        skipped_cutoffs = tuple(
+            cutoff for cutoff in CUTOFF_DATES if cutoff not in cutoff_dates
         )
-        cutoff_dates = list(CUTOFF_DATES)
-        next_cutoff = date.fromisoformat(CUTOFF_DATES[-1]) + timedelta(days=14)
-        while next_cutoff <= latest_label_date:
-            cutoff_dates.append(next_cutoff.isoformat())
-            next_cutoff += timedelta(days=14)
+        if skipped_cutoffs:
+            print(
+                "Skipping cutoffs without a complete "
+                f"{LABEL_WINDOW_DAYS}-day label window: {skipped_cutoffs}"
+            )
+        if not cutoff_dates:
+            raise ValueError(
+                "Silver fact_usage has no configured cutoff with a complete "
+                f"{LABEL_WINDOW_DAYS}-day label window"
+            )
 
         cutoff_tables = []
         for cutoff_date in cutoff_dates:
-            if date.fromisoformat(cutoff_date) > latest_label_date:
-                continue
             active = active_customers_at_cutoff(history, cutoff_date)
             features = build_churn_features(
                 active_customers=active,

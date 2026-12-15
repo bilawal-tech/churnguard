@@ -6,9 +6,11 @@ Run in WSL from the project root after Silver:
     python -m gold.verify_gold
 
 Gold overwrites `data/gold/churn_features` with one Parquet dataset containing
-cutoff cohorts for 2026-06-02, 2026-06-16, 2026-06-30, 2026-07-14, and
-2026-07-28. The dataset is partitioned by `cutoff_date`. A customer can appear
-once per cutoff; each cohort contains customers active on its cutoff date.
+cutoff cohorts for 2026-06-02, 2026-06-16, 2026-06-30, 2026-07-14, 2026-07-28,
+2026-08-11, 2026-08-25, 2026-09-08, 2026-09-22, and 2026-10-06. A cutoff is
+included only when Silver `fact_usage` has data through cutoff + 60 days. The
+dataset is partitioned by `cutoff_date`. A customer can appear once per cutoff;
+each cohort contains customers active on its cutoff date.
 `churned_60d` is 1 when a `CHURNED` status has `valid_from` from cutoff + 1
 through cutoff + 60 days, inclusive, and 0 otherwise. The 2026-07-28 cohort
 retains the prior 21,531 active rows.

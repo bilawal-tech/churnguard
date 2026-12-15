@@ -185,6 +185,7 @@ def test_features_use_only_pre_cutoff_data_and_default_missing_values(spark):
         offer_events,
         outages,
         metrics,
+        cutoff_date="2026-07-28",
     )
     rows = {
         row["customer_id"]: row

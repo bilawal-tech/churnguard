@@ -1,6 +1,6 @@
 # Step 16: Churn model
 
-Run in WSL after building the five training cutoffs:
+Run in WSL after building the ten training cutoffs:
 
     python -m gold.run
     python -m gold.run --scoring
@@ -8,29 +8,25 @@ Run in WSL after building the five training cutoffs:
 
 ## Training data and evaluation splits
 
-Gold training features are in `data/gold/churn_features`. Training uses five
-cutoffs (2026-06-02, 2026-06-16, 2026-06-30, 2026-07-14, 2026-07-28), totalling
-105,739 rows. Features use only data available before each cutoff.
+Gold training features are in `data/gold/churn_features`. Training uses ten
+cutoffs (2026-06-02, 2026-06-16, 2026-06-30, 2026-07-14, 2026-07-28,
+2026-08-11, 2026-08-25, 2026-09-08, 2026-09-22, 2026-10-06). Features use only
+data available before each cutoff.
 `class_weight` is not used.
 
 Two evaluations are reported separately:
 
 - **Random customer split:** an 80/20 split grouped by `customer_id`, so one
-  customer's rows stay on the same side. The selected HistGradientBoosting
-  model has ROC-AUC 0.562, PR-AUC 0.148, accuracy 0.897, precision 0.774,
-  recall 0.022, F1 0.042, top-10% precision 16.0%, and top-10% recall 15.3%.
-- **Temporal holdout:** train on cutoffs 2026-06-02 through 2026-07-14 and test
-  on the 2026-07-28 cutoff. HistGradientBoosting has ROC-AUC 0.585, PR-AUC
-  0.166, accuracy 0.895, precision 0.883, recall 0.023, F1 0.045,
-  top-10% precision 17.7%, and top-10% recall 16.5%.
+  customer's rows stay on the same side. Metrics are written to
+  `data/ui/churn_metrics.json`.
+- **Temporal holdout:** train on the first nine cutoffs (2026-06-02 through
+  2026-09-22) and test on the 2026-10-06 cutoff. Metrics are written to
+  `data/ui/churn_metrics.json`.
 
 HistGradientBoosting is selected using random-split ROC-AUC, then refit on all
 labelled rows. The refitted pipeline and its ordered feature list are saved to
-`data/models/churn_model.joblib` for customer what-if scoring. Calibration on
-the random split: Brier score 0.09214, average
-predicted churn rate 0.10808, actual churn rate 0.10479. On the temporal
-holdout: Brier score 0.09335, average predicted churn rate 0.10661, actual
-churn rate 0.10719.
+`data/models/churn_model.joblib` for customer what-if scoring. Calibration
+metrics are written to `data/ui/churn_metrics.json`.
 
 ## Scoring and zones
 

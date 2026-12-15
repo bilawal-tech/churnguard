@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from pyspark.sql import functions as F
+from pyspark.sql import DataFrame, functions as F
 
-from gold.labels import CUTOFF_DATES, active_customers_at_cutoff
+from gold.labels import (
+    active_customers_at_cutoff,
+    eligible_cutoff_dates,
+)
 from gold.settings import load_gold_settings
+from silver.common import read_silver_table
 from silver.spark_session import build_spark
 
-EXPECTED_LATEST_CUTOFF_ROWS = 21_531
 FORBIDDEN_COLUMNS = {
     "churn_reason",
     "at_risk",
@@ -37,6 +40,16 @@ REQUIRED_FEATURE_COLUMNS = {
 }
 
 
+def _active_customer_counts_by_cutoff(
+    history: DataFrame,
+    cutoff_dates: set[str],
+) -> dict[str, int]:
+    return {
+        cutoff: active_customers_at_cutoff(history, cutoff).count()
+        for cutoff in sorted(cutoff_dates)
+    }
+
+
 def main() -> None:
     settings = load_gold_settings()
     spark = build_spark("ChurnGuard-Gold-Verify", settings.silver_settings)
@@ -46,6 +59,18 @@ def main() -> None:
         history = spark.read.parquet(
             str(settings.silver_dir / "customer_status_history")
         )
+        fact_usage = read_silver_table(
+            spark,
+            settings.silver_settings,
+            "fact_usage",
+        )
+        max_event_date = fact_usage.agg(F.max("event_date")).first()[0]
+        expected_cutoffs = eligible_cutoff_dates(max_event_date)
+        if not expected_cutoffs:
+            raise ValueError(
+                "Silver fact_usage has no configured cutoff with a complete "
+                "60-day label window"
+            )
         missing_columns = sorted(
             {"customer_id", "cutoff_date", "churned_60d"}.difference(gold.columns)
         )
@@ -65,11 +90,27 @@ def main() -> None:
                     if hasattr(cutoff_value, "strftime")
                     else str(cutoff_value)
                 )
+        active_customer_counts = _active_customer_counts_by_cutoff(
+            history, actual_cutoffs
+        )
+        expected_total_rows = sum(active_customer_counts.values())
+        expected_cutoff_set = set(expected_cutoffs)
+        missing_cutoffs = sorted(expected_cutoff_set - actual_cutoffs)
+        extra_cutoffs = sorted(actual_cutoffs - expected_cutoff_set)
+        cutoffs_match = not missing_cutoffs and not extra_cutoffs
+        if not cutoffs_match:
+            print(
+                f"cutoff mismatch: missing: {missing_cutoffs}, "
+                f"extra: {extra_cutoffs}"
+            )
 
         checks = [
             ("required columns present", not missing_columns),
             ("all feature cutoffs are non-null", all_cutoffs_present),
-            ("exact configured cutoffs present", actual_cutoffs == set(CUTOFF_DATES)),
+            (
+                "all eligible configured cutoffs present",
+                cutoffs_match,
+            ),
             ("no forbidden columns", not forbidden),
             ("new feature columns present", not missing_features),
         ]
@@ -81,15 +122,12 @@ def main() -> None:
             print(f"missing_feature_columns={missing_features}")
 
         total_rows = gold.count()
-        expected_total_rows = 0
-        latest_cutoff_rows = 0
-        for cutoff in CUTOFF_DATES:
+        for cutoff in sorted(actual_cutoffs):
             cohort = gold.where(
                 F.to_date("cutoff_date") == F.lit(cutoff).cast("date")
             )
             rows = cohort.count()
-            expected = active_customers_at_cutoff(history, cutoff).count()
-            expected_total_rows += expected
+            expected = active_customer_counts[cutoff]
             unique = rows == cohort.select("customer_id").distinct().count()
             label_nulls = cohort.where(cohort["churned_60d"].isNull()).count()
             if not missing_features:
@@ -125,22 +163,21 @@ def main() -> None:
                     ),
                 ]
             )
-            if cutoff == CUTOFF_DATES[-1]:
-                latest_cutoff_rows = rows
-
         checks.extend(
             [
-                ("total row count matches all cohorts", total_rows == expected_total_rows),
                 (
-                    "latest cutoff retains 21,531 rows",
-                    latest_cutoff_rows == EXPECTED_LATEST_CUTOFF_ROWS,
+                    "total row count matches all cohorts",
+                    total_rows == expected_total_rows,
                 ),
             ]
         )
         for name, result in checks:
             print(f"{'PASS' if result else 'FAIL'}: {name}")
             passed = passed and result
-        print(f"total_rows={total_rows}, expected_total_rows={expected_total_rows}")
+        print(
+            f"total_rows={total_rows}, "
+            f"expected_total_rows={expected_total_rows}"
+        )
     except Exception as exc:
         passed = False
         print(f"FAIL: verification error: {exc}")

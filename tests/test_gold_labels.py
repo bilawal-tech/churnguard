@@ -12,7 +12,12 @@ from datetime import date, timedelta
 
 from pyspark.sql import functions as F
 
-from gold.labels import CUTOFF_DATES, active_customers_at_cutoff, build_churn_labels
+from gold.labels import (
+    CUTOFF_DATES,
+    active_customers_at_cutoff,
+    build_churn_labels,
+    eligible_cutoff_dates,
+)
 from silver.spark_session import build_spark
 
 
@@ -40,10 +45,12 @@ def test_cutoff_active_cohort_and_inclusive_label_window(spark):
         ],
         "customer_id string, status string, valid_from date, valid_to date",
     )
-    active = active_customers_at_cutoff(history)
+    active = active_customers_at_cutoff(history, "2026-07-28")
     labels = {
         row["customer_id"]: row["churned_60d"]
-        for row in build_churn_labels(active, history).collect()
+        for row in build_churn_labels(
+            active, history, cutoff_date="2026-07-28"
+        ).collect()
     }
     assert labels == {"C1": 1, "C2": 1}
 
@@ -68,21 +75,37 @@ def test_each_configured_cutoff_uses_its_own_active_cohort_and_label_window(spar
         "customer_id string, status string, valid_from date, valid_to date",
     )
 
-    assert CUTOFF_DATES == (
+    assert CUTOFF_DATES[:5] == (
         "2026-06-02",
         "2026-06-16",
         "2026-06-30",
         "2026-07-14",
         "2026-07-28",
     )
+    assert len(CUTOFF_DATES) == 10
+    assert CUTOFF_DATES[-5:] == (
+        "2026-08-11",
+        "2026-08-25",
+        "2026-09-08",
+        "2026-09-22",
+        "2026-10-06",
+    )
+    assert eligible_cutoff_dates("2026-12-10") == CUTOFF_DATES
+    assert eligible_cutoff_dates("2026-12-04") == CUTOFF_DATES[:-1]
+    with pytest.raises(ValueError, match="no event_date"):
+        eligible_cutoff_dates(None)
     for index, cutoff in enumerate(CUTOFF_DATES):
         prefix = f"C{index}"
         active = active_customers_at_cutoff(history, cutoff)
-        if cutoff == "2026-07-28":
+        if index == len(CUTOFF_DATES) - 1:
             unfiltered_ids = {
                 row["customer_id"] for row in active.collect()
             }
-            assert {"C0_positive", "C0_negative"} < unfiltered_ids
+            previous_prefix = f"C{index - 1}"
+            assert {
+                f"{previous_prefix}_positive",
+                f"{previous_prefix}_negative",
+            } < unfiltered_ids
         active = active.where(F.col("customer_id").startswith(prefix))
         assert {
             row["customer_id"] for row in active.collect()

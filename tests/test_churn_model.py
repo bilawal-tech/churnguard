@@ -22,6 +22,11 @@ def test_fit_churn_models_uses_all_cutoffs_and_scores_only_active_customers():
         "2026-06-30",
         "2026-07-14",
         "2026-07-28",
+        "2026-08-11",
+        "2026-08-25",
+        "2026-09-08",
+        "2026-09-22",
+        "2026-10-06",
     )
     for index in range(60):
         for cutoff_index, cutoff_date in enumerate(cutoff_dates):
@@ -68,7 +73,7 @@ def test_fit_churn_models_uses_all_cutoffs_and_scores_only_active_customers():
 
     assert set(scores["customer_id"]) == {"S_ACTIVE_1", "S_ACTIVE_2"}
     assert scores["score_as_of"].eq(pd.Timestamp(SCORING_CUTOFF_DATE).date()).all()
-    assert result["class_counts"]["all"] == {"0": 240, "1": 60}
+    assert result["class_counts"]["all"] == {"0": 480, "1": 120}
     assert result["scoring_customer_count"] == 2
     assert result["temporal_holdout"]["train_cutoffs"] == list(cutoff_dates[:-1])
     assert result["temporal_holdout"]["test_cutoff"] == cutoff_dates[-1]
