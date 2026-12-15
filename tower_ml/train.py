@@ -920,6 +920,16 @@ def main(argv=None) -> None:
         index=False,
     )
     if args.score_only:
+        score_summary = {
+            "mode": "score_only",
+            "scoring_date": as_of_date.date().isoformat(),
+            "scoring_rows": int(len(tower_risk_ml)),
+            "model": artifact.get("model_name", "unknown"),
+        }
+        write_json_atomic(
+            UI_DIR / "tower_ml_score_summary.json",
+            score_summary,
+        )
         print(
             f"Scored {len(tower_risk_ml)} towers as of "
             f"{as_of_date.date().isoformat()}"

@@ -18,6 +18,11 @@ UI_DIR = Path("data/ui")
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Build tower alerts")
     parser.add_argument("--as-of-date")
+    parser.add_argument(
+        "--score-only",
+        action="store_true",
+        help="Build live alert outputs without overwriting training evaluation",
+    )
     args = parser.parse_args(argv)
     as_of_date = date.fromisoformat(args.as_of_date) if args.as_of_date else None
     metrics = read_silver_parquet(
@@ -55,7 +60,7 @@ def main(argv=None) -> None:
             outages["start_time"].dt.date <= as_of_date
         ]
     history, current = evaluate_alerts(metrics, outages, towers, teams)
-    evaluation = evaluate_backtest(history, outages)
+    evaluation = None if args.score_only else evaluate_backtest(history, outages)
     UI_DIR.mkdir(parents=True, exist_ok=True)
     write_parquet_atomic(current, UI_DIR / "tower_risk.parquet", index=False)
     write_parquet_atomic(
@@ -63,13 +68,15 @@ def main(argv=None) -> None:
         UI_DIR / "tower_alerts_history.parquet",
         index=False,
     )
-    (UI_DIR / "tower_alert_eval.json").write_text(
-        json.dumps(evaluation, indent=2),
-        encoding="utf-8",
-    )
+    if evaluation is not None:
+        (UI_DIR / "tower_alert_eval.json").write_text(
+            json.dumps(evaluation, indent=2),
+            encoding="utf-8",
+        )
     print(f"Current alerts: {len(current)}")
     print(f"Alert history: {len(history)}")
-    print(f"Evaluation: {UI_DIR / 'tower_alert_eval.json'}")
+    if evaluation is not None:
+        print(f"Evaluation: {UI_DIR / 'tower_alert_eval.json'}")
 
 
 if __name__ == "__main__":

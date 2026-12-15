@@ -266,3 +266,56 @@ def test_backtest_episode_split_when_gap_exceeds_one_day():
 
     backtest = evaluate_backtest(history, outages)["backtest"]
     assert backtest["episode_count"] == 2
+
+
+def test_main_score_only_does_not_overwrite_alert_evaluation(tmp_path, monkeypatch):
+    from tower_alerts import run
+
+    silver_dir = tmp_path / "silver"
+    ui_dir = tmp_path / "ui"
+    ui_dir.mkdir()
+    eval_path = ui_dir / "tower_alert_eval.json"
+    eval_path.write_text('{"training":"preserve"}', encoding="utf-8")
+    original_eval = eval_path.read_bytes()
+
+    metrics = pd.DataFrame(
+        [
+            {
+                "tower_id": "T1",
+                "event_date": pd.Timestamp("2026-09-28").date(),
+                "event_time": pd.Timestamp("2026-09-28T18:00:00Z"),
+                "health": "HEALTHY",
+                "signal_dbm": -90.0,
+                "load": 0.5,
+                "active_users": 10,
+            }
+        ]
+    )
+    outages = pd.DataFrame(
+        [],
+        columns=["outage_id", "tower_id", "start_time", "end_time", "cause"],
+    )
+
+    def fake_read_silver_parquet(_silver, table, **_kwargs):
+        return {
+            "fact_tower_metrics": metrics.copy(),
+            "outages": outages.copy(),
+        }[table]
+
+    def fake_read_parquet(path, **_kwargs):
+        if str(path).endswith("dim_tower"):
+            return pd.DataFrame(
+                [{"tower_id": "T1", "city": "Karachi", "zone": "South", "lat": 24.87, "lon": 67.02}]
+            )
+        return pd.DataFrame(
+            [{"team_id": "FT1", "city": "Karachi", "base_lat": 24.87, "base_lon": 67.02}]
+        )
+
+    monkeypatch.setattr(run, "SILVER_DIR", silver_dir)
+    monkeypatch.setattr(run, "UI_DIR", ui_dir)
+    monkeypatch.setattr(run, "read_silver_parquet", fake_read_silver_parquet)
+    monkeypatch.setattr(run.pd, "read_parquet", fake_read_parquet)
+
+    run.main(["--score-only", "--as-of-date", "2026-09-28"])
+
+    assert eval_path.read_bytes() == original_eval

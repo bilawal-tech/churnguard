@@ -20,21 +20,86 @@ ChurnGuard is a configurable telecom customer-churn and tower-health early-warni
 | 12 | S3 Bronze storage (masters snapshot uploader, micro-batched gzip consumer) | Done |
 | 13 | Full 180-day simulation & S3 Bronze backfill (17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id), 0 DLQ) | Done |
 | 14 | Silver PySpark ETL (`verify_silver` PASS) | Done |
-| 15 | Gold: five cutoffs (2026-06-02, 06-16, 06-30, 07-14, 07-28); 105,739 rows; label = CHURNED within 60 days of cutoff; features use only pre-cutoff data | Done |
-| 16 | Churn model: HistGradientBoosting trained across five cutoffs (105,739 rows), customer_id 80/20 split, no class_weight; ROC-AUC 0.562, PR-AUC 0.148, top-10% precision 16.0% | Done |
-| 17 | Tower alerts Module A: rule-based; outage recall 74%, median lead time 12.5 h, episode precision 19% vs 1.5% base rate | Done |
+| 15 | Gold: 10 cutoffs (2026-06-02 through 2026-10-06, every 14 days); 216,166 rows (193,013 non-churn + 23,153 churn, 10.7%); label = CHURNED within 60 days of cutoff; features use only pre-cutoff data | Done |
+| 16 | Churn model: HistGradientBoosting; selected by random-split ROC-AUC; random split and temporal holdout (2026-10-06) reported; 10.7% positive rate | Done |
+| 17 | Tower alerts Module A: rule-based; warning recall 74.766%, episode precision 19.552% vs 1.550% 48-hour base rate; median lead time 12.5 h | Done |
 | 18 | Offers analysis: treatment vs control; no significant effect | Done |
 | 19 | Tower tables: status, performance, profile, alert report, alert impact | Done |
-| 20 | Tower outage risk Module B: HistGradientBoosting, ROC-AUC 0.84, PR-AUC 0.53, recall 71%; detects hardware and congestion, not fibre_cut or power_cut | Done |
+| 20 | Tower outage risk Module B: test ROC-AUC 0.8359, PR-AUC 0.5289, outage recall 71.11% (top 1% 68.89%, top 5% 71.11%); cause recall: hardware 29/29, congestion 3/3, fibre_cut 0/9, power_cut 0/4 | Done |
 | 21 | UI data tables: customer tables | Done |
 | 22 | FastAPI backend: team-ID login, bcrypt, JWT, lockout, OPEN/ACKNOWLEDGED/RESOLVED alert workflow, SQLAlchemy on SQLite, PostgreSQL-ready | Done |
 | 23 | Streamlit UI: role-based Overview, Alerts, Towers, Tower Detail, Customers, Customer Detail, Churn, Offers and Teams pages | Done |
 | 24 | Customer and analytics UI: customer detail, churn zones and role-specific analytics | Done |
 | 25 | Demo scripts: tower down, recover and cleanup | Done |
+| 26 | Customer what-if/silent demos: `python -m demo.customer_whatif` in WSL; `python -m demo.customer_silent` in PowerShell | Done |
+| 27 | Customer offer demo: `python -m demo.customer_offer` send/result stages | Done |
+| 28 | S3 medallion uploader: Bronze/Silver/Gold/models/UI Parquet upload layout | Done |
+| 29 | Live pipeline: simulator, replay, Kafka, Bronze, incremental Silver, Gold, scoring, alerts, tables and UI | Done |
 
-Remaining: complaints model, customer and offer demos, live (streaming) pipeline, PostgreSQL, Docker and React frontend.
+Remaining: complaints model, PostgreSQL, Docker and React frontend.
 
 Live pipeline (PowerShell): `python -m live.run_live --dry-run` then `python -m live.run_live --cycles 1 --seconds-per-day 600`; guide: [docs/core/step29_live_pipeline.md](docs/core/step29_live_pipeline.md).
+
+## Live pipeline
+
+The pipeline order is:
+
+`Simulator -> replay -> Kafka -> consumer -> S3 Bronze -> bronze_sync -> Silver incremental -> Gold scoring -> churn score-only -> tower alerts -> tower ML score-only -> customer/tower tables -> data/ui -> UI`
+
+PowerShell:
+
+```powershell
+.\venv\Scripts\Activate.ps1
+python -m live.run_live --dry-run
+python -m live.run_live --cycles 1 --seconds-per-day 600
+python -m live.run_live --cycles 2 --seconds-per-day 600
+python -m live.run_live --catch-up-to 2026-12-10 --dry-run
+python -m live.run_live --catch-up-to 2026-12-10
+python -m live.report
+```
+
+WSL:
+
+```bash
+source ~/venvs/churnguard/bin/activate
+cd '/mnt/c/Users/HM Traders/Desktop/Netsol/Projects/churnguard'
+python -m silver.run --incremental --since-date FIRST_NEW_DATE --max-event-date FINAL_DATE
+python -m gold.run --scoring --scoring-date FINAL_DATE
+python -m churn_model.train --score-only --scoring-date FINAL_DATE
+python -m tower_alerts.run --as-of-date FINAL_DATE
+python -m tower_ml.train --score-only --as-of-date FINAL_DATE
+```
+
+`--cycles` controls normal live cycles. `--catch-up-to YYYY-MM-DD` runs a bounded catch-up and reuses `data/live/run_state.json` to resume after interruption; rerun the same target and use `--dry-run` to inspect `target_index`/`next_stage`. Changing the catch-up target or leaving an incomplete normal cycle blocks recovery instead of guessing.
+
+Kafka must be started manually in WSL. Start it once per WSL session/reboot:
+
+```powershell
+wsl -d Ubuntu-22.04 -e bash -lc '/home/bilawal/kafka_2.13-3.9.2/bin/kafka-server-start.sh -daemon /home/bilawal/kafka_2.13-3.9.2/config/kraft/server.properties'
+wsl -d Ubuntu-22.04 -e bash -lc 'pgrep -f kafka.Kafka && echo "RUNNING" || echo "STOPPED"'
+wsl -d Ubuntu-22.04 -e bash -lc '/home/bilawal/kafka_2.13-3.9.2/bin/kafka-server-stop.sh'
+```
+
+Then start replay/consumer from PowerShell. Stop replay/consumer loops with `Ctrl+C`; replay checkpoints and consumer offsets protect resumable delivery. Kafka's WSL broker is not started or stopped automatically by the live orchestrator.
+
+| Stage | Median seconds | Max seconds | Median events/s | Max events/s |
+|---|---:|---:|---:|---:|
+| simulator | 744.00 | 2498.72 | 1322.58 | 2189.16 |
+| replay | 469.20 | 1432.24 | 2006.80 | 3194.82 |
+| consumer | 1114.28 | 3990.67 | 751.50 | 14726.07 |
+| bronze_sync | 118.42 | 277.75 | 8573.27 | 11163.02 |
+| silver | 234.75 | 322.87 | 4188.13 | 10297.68 |
+| gold | 167.51 | 3171.85 | 5434.88 | 15415.79 |
+| churn_score | 2.93 | 6.70 | 311674.50 | 888131.39 |
+| tower_alerts | 71.03 | 93.62 | 12470.00 | 33181.29 |
+| tower_ml | 196.13 | 895.63 | 5964.17 | 20055.89 |
+| customer_tables | 14.06 | 19.57 | 47673.30 | 312251.39 |
+| tower_tables | 40.59 | 60.58 | 14864.50 | 102999.68 |
+| ui_data | 0.00 | 0.00 | n/a | n/a |
+
+Measured cycle latency (three values with simulator-end-to-UI end and four cycle totals from `data/live/metrics.jsonl`) was median 5367.25 s / max 175741.60 s for latency, and median 6685.68 s / max 177659.07 s for total cycle wall time. The table is a measured historical summary, not a throughput guarantee.
+
+The live runs encountered two Kafka stalls attributed to broker heartbeat timeout, plus a restart-time port conflict. The missing `state/sim_state.db` was recreated from the same seed and therefore rebuilt a reproducible state; this is not recovery of pre-loss simulator history. Incremental Silver originally exposed live-mode DQ/partition behavior, so the live fix applies DQ, imputation, orphan checks and `event_id` deduplication while writing only incremental fact partitions. Completed live state in `data/live/run_state.json` reached cycle 6 catch-up as of 2026-12-10.
 
 Step 4 produces `customer_events`, `profile_events` and `usage_events`. Step 5 adds `tower_metrics_events` (hourly) and `network_events` (outage START and END), and tower health now changes `dropped_calls` and moves customers off a DOWN tower. Step 7 adds `recharge_events` and `package_events` and fills `active_package_ids`, `spend_from_package` and `spend_from_balance` in `usage_events`. Step 8 adds daily lifecycle decisions and `lifecycle_events`. Step 9 adds daily offer evaluation, treatment/control holdout, and `offer_events` (plus discounted or free `package_events` on acceptance). Step 10 adds post-hook dirty data injection (nulls, exact duplicates, and SQLite-persisted late events). Step 11 provisions the 9 Kafka topics (54 partitions) and replays local JSONL streams into Kafka with asynchronous batching, atomic checkpointing, and DLQ routing. Step 12 uploads master snapshots and consumes the 9 Kafka topics into date-partitioned `.jsonl.gz` objects in AWS S3 Bronze (`raw/`). Step 13 completes the full 180-day historical backfill of **17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id)** into S3 Bronze with zero DLQ records.
 
@@ -90,15 +155,15 @@ flowchart TD
     BACKEND --> APP["ui/: Streamlit"]
 ```
 
-- **Gold:** builds cutoff-safe churn features and labels for five cutoffs from 2026-06-02 to 2026-07-28. It contains 105,739 rows; labels mean CHURNED within 60 days.
-- **Churn model:** HistGradientBoosting is selected from five cutoffs (105,739 rows), using a customer_id 80/20 split without class_weight; random-split ROC-AUC is 0.562, PR-AUC 0.148 and top-10% precision 16.0%. Scoring on 2026-09-27 covered 22,335 customers (22,302 currently ACTIVE). Zones rank scored ACTIVE customers: top 10% RED, next 20% AMBER, remainder GREEN.
-- **Module A (`tower_alerts/`):** produces rule-based outage alerts with 74% outage recall, 12.5 h median lead time and 19% episode precision (1.5% base rate). Alerts use the nearest same-city field team.
-- **Module B (`tower_ml/`):** predicts outages in the next 24 hours; recall is 71%, with ROC-AUC 0.84 and PR-AUC 0.53. Hardware and congestion are detected, while fibre_cut and power_cut are not.
+- **Gold:** builds cutoff-safe churn features and labels for 10 cutoffs from 2026-06-02 to 2026-10-06, every 14 days. It contains 216,166 rows: 193,013 non-churn and 23,153 churn (10.7%); labels mean CHURNED within 60 days.
+- **Churn model:** the random customer split reports selected HistGradientBoosting ROC-AUC 0.564379, PR-AUC 0.149606, Brier 0.093146, average predicted probability 0.108058, and actual churn rate 0.106146. The temporal holdout (train 2026-06-02 through 2026-09-22; test 2026-10-06) reports ROC-AUC 0.558867, PR-AUC 0.138982, Brier 0.094983, average predicted probability 0.104740, and actual churn rate 0.107483. Scoring covered 23,183 customers. Adding cutoffs did not improve the pattern: the earlier first-five-cutoff values (~ROC-AUC 0.56/0.585) were already close to the 10-cutoff result, so more data gave little gain. The main reason is that about 90% of simulator churn comes from price/competitor effects that are not present in usage features.
+- **Module A (`tower_alerts/`):** warning-only outage recall is 74.766%, median lead time is 12.5 h, and episode precision is 19.552% versus a 1.550% 48-hour base rate. Cause recall in the file is congestion 100%, hardware 100%, fibre_cut 10%, and power_cut 6.8965%.
+- **Module B (`tower_ml/`):** `tower_ml_eval.json` reports 393 positive and 52,179 negative training rows, and 175 positive and 25,393 negative test rows. Test ROC-AUC is 0.8359 and PR-AUC is 0.5289; recall at top 1% is 68.89%, at top 5% 71.11%, and overall outage recall 71.11%. Cause-wise recall is hardware 29/29 (100%), congestion 3/3 (100%), fibre_cut 0/9 (0%), and power_cut 0/4 (0%). The model median lead time is 5 h. The artifact's Module A warning-only recall is 73.33%, episode precision 15.87%, and combined A-or-B outage recall 75.56%. Module A median lead time is 12.5 h (`tower_alert_eval.json`, `lead_median_hours`).
 - **Tower tables:** `tower_tables/` builds status, performance, profile, alert report and alert impact tables. These and combined alert outputs are written for the UI.
 - **Offers analysis:** compares treatment and control outcomes, including recharge and 30-day churn. The overall effect is not significant.
 - **Backend and dashboard:** package outputs are materialized as Parquet under `data/ui/`; FastAPI serves the SQLite-backed alert workflow to the Streamlit role-based pages.
 
-The Module B hardware and congestion causes each recalled 29/29 and 3/3 outages, while fibre_cut and power_cut both recalled 0 outages. Module A uses the existing rule and backtest results; offers analysis reports treatment/control uplift and 95% confidence intervals.
+Tower ML evaluation reports test metrics alongside scoring. The cause-wise results show that it catches hardware and congestion outages in this test set but misses fibre-cut and power-cut outages. Module A uses the current rule and backtest file; offers analysis reports treatment/control uplift and 95% confidence intervals.
 
 ```mermaid
 flowchart TD
@@ -390,6 +455,26 @@ DOWN lasts 3 to 12 hours. Load is the band's real traffic (`active_users` from u
 - **At-least-once S3 consumer:** `ingestion/consumer.py` consumes all 9 Kafka topics (54 partitions), groups records into micro-batches (`batch_records=50000`, `batch_seconds=15` for full backfill; `batch_records=5000`, `batch_seconds=60` default), writes gzip-compressed NDJSON files partitioned by topic and PKT event date (the date part of event_time) (`raw/events/<topic>/dt=YYYY-MM-DD/batch_<utc>_<uuid8>.jsonl.gz`, plus `raw/dlq/dt=YYYY-MM-DD/` for unparseable payloads), and calls `consumer.commit()` only after every S3 `put_object` call succeeds. Full 180-day backfill completed with **17,419,605 local events; S3 Bronze 17,589,554 objects-lines (17,321,950 unique event_id)** and **0 DLQ** records. Full details: `docs/core/step12_s3_bronze.md`.
 - **Parquet upload layout:** `raw/` is the existing Bronze area; `ingestion/medallion_uploader.py` maps local `data/silver/`, `data/gold/`, `data/models/`, and `data/ui/` to `cleansed/`, `curated/`, `models/`, and `ui/`, preserving relative Parquet paths.
 
+### S3 medallion layout
+
+The S3 medallion layout is:
+
+- `raw/`: Bronze master snapshots and Kafka event files
+- `cleansed/`: Silver Parquet
+- `curated/`: Gold Parquet
+- `models/`: model and feature artifacts
+- `ui/`: dashboard-facing Parquet and JSON
+
+PowerShell upload commands:
+
+```powershell
+python -m ingestion.medallion_uploader --dry-run
+python -m ingestion.medallion_uploader --yes
+python -m ingestion.medallion_uploader --layer silver|gold|models|ui|all --yes
+```
+
+This uploader is separate from Spark: Spark continues to read local data unless `s3a://` is separately configured.
+
 ## Silver model (Step 14)
 
 - Silver runs PySpark 4.2.1 in local mode on WSL2 Ubuntu with Java 17 and writes snappy-compressed Parquet to `data/silver/`.
@@ -401,6 +486,10 @@ DOWN lasts 3 to 12 hours. Load is the band's real traffic (`active_users` from u
 - Rules: deduplicate by `event_id`, quarantine rejects under `_rejects/` (currently 0), keep nulls with deterministic imputation only and a `<col>_imputed` flag, derive `event_date` from `event_time` in PKT, and mark orphans with `customer_known`, `tower_known`, and `package_known`.
 - Each table has a DQ report under `_dq/<table>.json`; run metadata is in `_manifest/`. Silver has no features or labels; never use `churn_reason`, `at_risk`, or `inactivity_days` as Gold features.
 - Verification: `python -m silver.verify_silver` reports `RESULT PASS`. Details: [docs/core/step14_silver.md](docs/core/step14_silver.md).
+
+### Silver incremental
+
+Live runs use `python -m silver.run --incremental --since-date FIRST_NEW_DATE --max-event-date FINAL_DATE`. It writes changed date partitions to `data/silver/_incremental/`, applies DQ, imputation, orphan checks and `event_id` deduplication, and rebuilds small derived tables from combined history. Customer/profile dimensions are rebuilt from capped Bronze history; out-of-range fact partitions remain untouched.
 
 ### Silver table flow
 
@@ -471,6 +560,7 @@ ingestion/              Kafka and AWS S3 Bronze pipeline
   replay.py             Resumable JSONL-to-Kafka replay with atomic checkpointing
   masters_uploader.py   Gzip snapshot uploader for master tables to S3 raw/masters/
   consumer.py           Micro-batched Kafka-to-S3 Bronze consumer with at-least-once commits
+  medallion_uploader.py S3 upload of Silver, Gold, model and UI Parquet layers
 simulator/
   core/                 Four-band clock, simulation engine (`post_hooks`), checkpoints, state store
   customers/            Customer generator, customer and profile events, signup hook
@@ -492,7 +582,18 @@ silver/                 PySpark Silver ETL package
   bronze_sync.py        S3 Bronze to local data/bronze/ sync
   run.py                Silver table ETL entry point
   verify_silver.py      Silver data quality and row-count verification
+  verify_incremental.py Incremental-versus-full fixture verification
   tables/               dims, customers, usage, facts, lifecycle, network modules
+live/                   Live/catch-up orchestrator and metrics report
+  run_live.py           PowerShell/WSL stage orchestration and resumed state
+  report.py             Per-stage, throughput and cycle latency report
+demo/                   Tower, customer and offer demos
+  tower_down.py         Create a tower-down alert demo
+  tower_recover.py      Recover the demo tower
+  customer_whatif.py    WSL what-if scoring scenarios
+  customer_silent.py    Reversible silent-usage UI scenario
+  customer_offer.py     Reversible send/result offer scenario
+  cleanup.py            Restore demo parquet state
 data/ui/                Parquet datasets read by the dashboard
 ui/                     Streamlit role-based dashboard
   app.py, data.py, api_client.py, settings.py
@@ -506,7 +607,7 @@ demo/                   Tower alert demo scripts
   tower_recover.py      Recover the demo tower
   cleanup.py            Remove demo state
 state/                  SQLite runtime state and producer checkpoints (git-ignored)
-tests/                  Automated tests (341 passed, 10 skipped)
+tests/                  Automated tests (386 passed, 13 skipped on Windows; WSL Silver/Gold/tower_ml/churn tests: 44 passed)
   test_silver_*.py      Silver ETL tests (run in WSL)
 tools/                  Source-checking and package-data scripts
 ```
@@ -553,7 +654,7 @@ Run in PowerShell:
 python -m simulator.run_masters --config config/config_test.yaml
 ```
 
-Run the test suite in PowerShell (last reported: 341 passed, 10 skipped; Silver tests are skipped on Windows and run in WSL):
+Run the test suite in PowerShell (last reported: 386 passed, 13 skipped on Windows; WSL Silver/Gold/tower_ml/churn tests: 44 passed):
 
 ```powershell
 python -m pytest tests -q
@@ -643,6 +744,32 @@ Clean up the demo in Windows PowerShell:
 python -m demo.cleanup
 ```
 
+Run the silent customer what-if demos:
+
+```bash
+# WSL
+python -m churn_model.train
+python -m demo.customer_whatif
+```
+
+```powershell
+# PowerShell
+python -m demo.customer_silent --customer CUSTOMER_ID --step 7
+python -m demo.cleanup
+```
+
+The what-if demo scores reversible usage-silencing scenarios only; recharge and offer inputs are unchanged. The silent demo changes the UI's usage/recharge view for selected dates and cleanup restores customer/tower parquets.
+
+Run the reversible offer demo in Windows PowerShell:
+
+```powershell
+python -m demo.customer_offer --stage send
+python -m demo.customer_offer --stage result
+python -m demo.cleanup
+```
+
+The offer demo sends a reversible treatment row and reports saved treatment/control estimates. It does not prove that offers reduce churn or change the customer's churn probability/zone.
+
 Run the end-to-end check of the customer, billing, usage, tower, offer, lifecycle and dirty-data pipeline (test config; it writes only to `data/test_run*` and `state/test_sim*.db` and deletes them first):
 
 Run in PowerShell:
@@ -715,16 +842,20 @@ The profile shares, persona tables and usage constants live in code (`simulator/
 
 ## Known limitations
 
-- The churn model's ROC-AUC of 0.562 is modest because about 90% of simulator churn comes from `HIGH_PRICE` and `COMPETITOR_OFFER`.
+- The 10-cutoff churn model remains modest (random split ROC-AUC 0.564379; temporal holdout ROC-AUC 0.558867) because about 90% of simulator churn comes from `HIGH_PRICE` and `COMPETITOR_OFFER`, not features visible to the model.
 - `POOR_NETWORK` and `USAGE_DECLINE` are less likely churn causes in this simulator.
 - Fibre-cut and power-cut outages are not detected as precursors, so alerts catch them only after the outage starts.
 - MEDIUM alerts are noisy and produce false alarms.
-- Offers have no significant overall effect on recharge or 30-day churn.
+- Offers have no proven effect on churn: the demo adds a reversible row but does not provide evidence that an offer reduces churn.
 - Complaints data and a complaints model are not implemented.
 - All data is synthetic.
 - Churn zones rank scored ACTIVE customers on the score date recorded in `churn_scores.parquet`: top 10% RED, next 20% AMBER, remainder GREEN; SUSPENDED/CHURNED retain their status and unscored customers are NOT_SCORED.
-- Module B selects the model using test PR-AUC, so this is an optimistic model-selection result.
-- The UI reads Parquet files under `data/ui/`; live streaming is not implemented yet.
+- Tower ML test results are ROC-AUC 0.8359, PR-AUC 0.5289, and outage recall 71.11%; cause-wise recall is hardware 29/29, congestion 3/3, fibre_cut 0/9, and power_cut 0/4. It misses fibre-cut and power-cut outages in this test set. Module A median lead time is 12.5 h.
+- Kafka is less reliable in WSL: observed broker heartbeat timeouts and restart port conflicts required manual recovery.
+- Live tower alerts and tower tables rebuild their full history to the requested date and can take significant time each cycle.
+- Customer/tower live UI stages rebuild the requested view output; the UI reads Parquet under `data/ui/`.
+- PostgreSQL deployment and Docker are not implemented; React is not implemented.
+- In live scoring, 5-10 new customers can remain NOT_SCORED after their feature history first becomes available; they then receive small feature histories.
 - The tower profile tier named `Needs attention` is shown in the UI as `Lowest 20%`.
 
 ## Documentation

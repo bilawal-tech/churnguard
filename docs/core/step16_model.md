@@ -28,11 +28,25 @@ labelled rows. The refitted pipeline and its ordered feature list are saved to
 `data/models/churn_model.joblib` for customer what-if scoring. Calibration
 metrics are written to `data/ui/churn_metrics.json`.
 
+For the random customer split, HistGradientBoosting reports ROC-AUC 0.564379,
+PR-AUC 0.149606, Brier 0.093146, average predicted probability 0.108058, and
+actual churn rate 0.106146. For the temporal holdout, which trains on the
+first nine cutoffs and tests only the 2026-10-06 cutoff, it reports ROC-AUC
+0.558867, PR-AUC 0.138982, Brier 0.094983, average predicted probability
+0.104740, and actual churn rate 0.107483. Logistic-regression and
+HistGradientBoosting values for both splits are stored in
+`data/ui/churn_metrics.json`.
+
+The earlier first-five-cutoff evaluation was around ROC-AUC 0.56/0.585 and did
+not remain materially better after expanding to ten cutoffs. More data did not
+produce a clear gain because roughly 90% of simulator churn comes from
+`HIGH_PRICE` and `COMPETITOR_OFFER`, which are not represented by usage features.
+
 ## Scoring and zones
 
 The separate `--scoring` run writes features to `data/gold/churn_scoring`;
-it does not add labels or modify the training table. Scoring on 2026-09-27
-covered 22,335 customers, of whom 22,302 are currently ACTIVE. Score zones are
+it does not add labels or modify the training table. The current 10-cutoff
+metrics artifact reports 23,183 scored customers. Score zones are
 rank-based among scored ACTIVE customers: top 10% RED, next 20% AMBER, and the
 remainder GREEN. SUSPENDED and CHURNED customers retain their status; other
 unscored customers are NOT_SCORED.

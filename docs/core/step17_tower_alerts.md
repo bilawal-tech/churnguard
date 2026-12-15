@@ -21,6 +21,19 @@ precision checks whether an alert is followed by an outage within 48 hours.
 This is a deterministic rules baseline, not a learned or causal model; results
 depend on metric sampling cadence and the interval assumptions above.
 
+The current `data/ui/tower_alert_eval.json` reports:
+
+- warning-only outage recall: 74.766%
+- MEDIUM-only recall: 26.168%
+- HIGH-only recall: 48.598%
+- median lead time: 12.5 hours
+- mean lead time: 12.3625 hours
+- lead time at least 6 hours: 80.625%
+- episode precision: 19.552%
+- 48-hour base rate: 1.550%
+- cause-wise recall: congestion 100% (17/17), fibre_cut 10% (3/30),
+  hardware 100% (138/138), power_cut 6.8965% (2/29)
+
 Additional backtest measures:
 - Warning-only recall excludes MEDIUM/HIGH alerts whose reason includes
   `active_outage` or `health_down`, because those reasons describe a current or

@@ -12,8 +12,10 @@ included only when Silver `fact_usage` has data through cutoff + 60 days. The
 dataset is partitioned by `cutoff_date`. A customer can appear once per cutoff;
 each cohort contains customers active on its cutoff date.
 `churned_60d` is 1 when a `CHURNED` status has `valid_from` from cutoff + 1
-through cutoff + 60 days, inclusive, and 0 otherwise. The 2026-07-28 cohort
-retains the prior 21,531 active rows.
+through cutoff + 60 days, inclusive, and 0 otherwise. `verify_gold` reports
+216,166 rows across the ten cutoffs: 193,013 non-churn and 23,153 churn
+(approximately 10.7%). The cutoff counts are part of
+`data/ui/churn_metrics.json`.
 
 Existing features remain, with 11 additions: `balance_proxy`,
 `days_since_balance_event`, `spend_from_balance_since_balance_event`,

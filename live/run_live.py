@@ -139,7 +139,7 @@ def build_stage_commands(
         "tower_alerts": _wsl_command(
             wsl_project,
             "tower_alerts.run",
-            ["--as-of-date", as_of_date],
+            ["--score-only", "--as-of-date", as_of_date],
         ),
         "tower_ml": _wsl_command(
             wsl_project,

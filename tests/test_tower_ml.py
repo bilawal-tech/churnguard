@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import pytest
 
@@ -360,6 +362,7 @@ def test_main_score_only_writes_outputs_without_overwriting_training_files(
     eval_path = ui_dir / "tower_ml_eval.json"
     eval_path.write_text('{"training":"preserve"}', encoding="utf-8")
     original_eval = eval_path.read_bytes()
+    score_summary_path = ui_dir / "tower_ml_score_summary.json"
 
     model_path = tmp_path / "models" / "tower_model.joblib"
     model_path.parent.mkdir(parents=True)
@@ -446,6 +449,14 @@ def test_main_score_only_writes_outputs_without_overwriting_training_files(
     assert len(pd.read_parquet(combined_path)) == 2
     assert model_path.read_bytes() == original_model
     assert eval_path.read_bytes() == original_eval
+    assert score_summary_path.is_file()
+    summary = json.loads(score_summary_path.read_text(encoding="utf-8"))
+    assert summary == {
+        "mode": "score_only",
+        "scoring_date": "2026-09-28",
+        "scoring_rows": 2,
+        "model": "fixture",
+    }
     output = capsys.readouterr().out
     assert "Scored 2 towers as of 2026-09-28" in output
     assert "Combined rows: 2" in output

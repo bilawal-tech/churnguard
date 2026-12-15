@@ -18,6 +18,14 @@ python -m live.run_live --cycles 1 --seconds-per-day 600
 python -m live.report
 ```
 
+Kafka is not started by this orchestrator. Start and stop it manually in WSL:
+
+```powershell
+wsl -d Ubuntu-22.04 -e bash -lc '/home/bilawal/kafka_2.13-3.9.2/bin/kafka-server-start.sh -daemon /home/bilawal/kafka_2.13-3.9.2/config/kraft/server.properties'
+wsl -d Ubuntu-22.04 -e bash -lc 'pgrep -f kafka.Kafka && echo "RUNNING" || echo "STOPPED"'
+wsl -d Ubuntu-22.04 -e bash -lc '/home/bilawal/kafka_2.13-3.9.2/bin/kafka-server-stop.sh'
+```
+
 `--cycles` defaults to 1. `--seconds-per-day` defaults to 600 and governs the
 simulator clock (four six-hour bands per day). `--skip-stage` accepts one or
 more stage names; for example:
@@ -122,6 +130,35 @@ completion. Simulator generation time excludes the configured
 continues to accept older metrics lines; old event-time-derived latency values
 are not used. Use `python -m live.report` for per-stage and cycle summaries.
 
+The measured values in `data/live/metrics.jsonl` are:
+
+| Stage | Median seconds | Max seconds | Median events/s | Max events/s |
+|---|---:|---:|---:|---:|
+| simulator | 744.00 | 2498.72 | 1322.58 | 2189.16 |
+| replay | 469.20 | 1432.24 | 2006.80 | 3194.82 |
+| consumer | 1114.28 | 3990.67 | 751.50 | 14726.07 |
+| bronze_sync | 118.42 | 277.75 | 8573.27 | 11163.02 |
+| silver | 234.75 | 322.87 | 4188.13 | 10297.68 |
+| gold | 167.51 | 3171.85 | 5434.88 | 15415.79 |
+| churn_score | 2.93 | 6.70 | 311674.50 | 888131.39 |
+| tower_alerts | 71.03 | 93.62 | 12470.00 | 33181.29 |
+| tower_ml | 196.13 | 895.63 | 5964.17 | 20055.89 |
+| customer_tables | 14.06 | 19.57 | 47673.30 | 312251.39 |
+| tower_tables | 40.59 | 60.58 | 14864.50 | 102999.68 |
+| ui_data | 0.00 | 0.00 | n/a | n/a |
+
+Cycle latency (simulator end to UI end) has median 5367.25 s and max
+175741.60 s; total cycle wall time has median 6685.68 s and max 177659.07 s.
+This is a historical measurement from cycles 1-6, not a guaranteed latency.
+
+The live run also experienced Kafka instability: the broker hit heartbeat
+timeouts twice, and a restart encountered a port conflict. Kafka therefore
+needed manual WSL recovery/restart rather than a fully automatic run. The
+`state/sim_state.db` file disappeared once; with the same seed, a replacement
+state was recreated, but this is not a recovery of lost historical state.
+The Silver live-mode DQ fix now applies live filtering and incremental DQ
+while preserving out-of-range partitions.
+
 The historical batch commands remain their default modes. For Silver,
 `--incremental --since-date YYYY-MM-DD` lists only matching Bronze `dt=`
 partitions and writes changed fact partitions to the incremental sidecar;
@@ -143,20 +180,15 @@ full-history read to preserve scores.
 ## Blockers and limits
 
 - Customer tables now merge the incremental Silver sidecar.
-- **BLOCKER:** `ui/app.py` was not edited under the same restriction, so the
-  sidebar "Last updated" caption is not wired. `ui/data.py` cache TTL is 60
-  seconds.
-- **BLOCKER:** `tower_ml` now saves an artifact when its existing training mode
-  is explicitly run and offers score-only mode, but live scoring requires an
-  existing `data/models/tower_model.joblib`. No model training was run.
-- **BLOCKER:** Tower alerts and tower tables are still full-history rebuilds
-  capped at the requested as-of date. Their live runtime was not measured;
-  expect the existing full recalculation cost each cycle.
-- **BLOCKER:** S3/Kafka connectivity, WSL/Spark interoperability, installed
-  model artifacts, and the real data/UI handoff were not executed or inferred.
-  Verify them in the target environment before starting the live runner.
-- The multi-day Silver equality/preservation verification was not run because
-  Spark execution was explicitly prohibited.
+- Tower alerts and tower tables are full-history rebuilds capped at the
+  requested as-of date, so their live runtime is still tied to full-history
+  recalculation.
+- Live tower ML is score-only and requires an existing tower model artifact.
+- Kafka is manually started/stopped in WSL and can suffer heartbeat or port
+  issues in the local single-node setup.
+- 5-10 NOT_SCORED customers can remain at feature time boundaries after scoring
+  begins; new customers have short histories, and live feature estimates may
+  be noisy.
 
 No new towers or users are introduced. Simulator-internal lifecycle logic is
 unchanged. Existing internal ground-truth fields are not added as model
