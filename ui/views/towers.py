@@ -5,7 +5,13 @@ import plotly.express as px
 import streamlit as st
 
 from ui.data import aggregate_tower_status_counts, filter_towers, load_parquet
-from ui.views._components import choice_control, format_count, render_kpis, render_table
+from ui.views._components import (
+    choice_control,
+    format_count,
+    render_kpis,
+    render_table,
+    style_plotly_figure,
+)
 
 NO_DATA = "Data not available yet"
 STATUS_COLORS = {
@@ -20,6 +26,7 @@ TIER_LABELS = {"Best": "Best 20%", "Okay": "Middle 60%", "Lowest 20%": "Lowest 2
 
 
 def _show_chart(figure, key: str, alt: str) -> None:
+    style_plotly_figure(figure)
     try:
         st.plotly_chart(figure, key=key, width="stretch", alt=alt)
     except TypeError:  # purane Streamlit mein alt ya width nahi hota

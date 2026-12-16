@@ -14,20 +14,23 @@ from ui.data import (
     load_ranked_customers,
     score_as_of_text,
 )
+from ui.settings import BOTTLE
 from ui.views._components import (
     format_count,
     format_percent,
     render_kpis,
     render_table,
+    style_plotly_figure,
 )
 
 ZONE_COLORS = {"RED": "#c0392b", "AMBER": "#e08e0b", "GREEN": "#2e8b57"}
-BAR_COLOR = "#4c6a92"
+BAR_COLOR = BOTTLE
 NO_DATA = "Data not available yet"
 HIDDEN_FEATURES = r"churn_reason|at_risk|inactivity_days"
 
 
 def _show_chart(figure: go.Figure, key: str, alt: str) -> None:
+    style_plotly_figure(figure)
     try:
         st.plotly_chart(figure, key=key, width="stretch", alt=alt)
     except TypeError:  # purane Streamlit mein alt ya width nahi hota

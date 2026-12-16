@@ -1,0 +1,32 @@
+# Keep theme colors synchronized with ui/settings.py.
+[theme.light]
+primaryColor = "#E34234"
+backgroundColor = "#F6F1E6"
+secondaryBackgroundColor = "#E3DAC9"
+textColor = "#14231C"
+linkColor = "#006A4E"
+borderColor = "#D6CFC1"
+
+[theme.light.sidebar]
+primaryColor = "#E34234"
+backgroundColor = "#006A4E"
+secondaryBackgroundColor = "#00563F"
+textColor = "#E3DAC9"
+linkColor = "#E3DAC9"
+borderColor = "#4A8B78"
+
+[theme.dark]
+primaryColor = "#F0503E"
+backgroundColor = "#0E1512"
+secondaryBackgroundColor = "#1E2B25"
+textColor = "#E8EDE9"
+linkColor = "#006A4E"
+borderColor = "#3A4940"
+
+[theme.dark.sidebar]
+primaryColor = "#F0503E"
+backgroundColor = "#18221D"
+secondaryBackgroundColor = "#18221D"
+textColor = "#E8EDE9"
+linkColor = "#006A4E"
+borderColor = "#3A4940"

@@ -8,12 +8,13 @@ import streamlit as st
 
 from ui import api_client
 from ui.data import aggregate_tower_status_counts, load_parquet, team_summary
-from ui.settings import AMBER, GREEN, NEUTRAL, RED
+from ui.settings import AMBER, BOTTLE, GREEN, NEUTRAL, RED
 from ui.views._components import (
     format_count,
     format_percent,
     render_kpis,
     render_table,
+    style_plotly_figure,
 )
 
 NO_DATA = "Data not available yet"
@@ -29,6 +30,7 @@ STATUS_COLORS = {
 
 
 def _show_chart(figure, key: str, alt: str) -> None:
+    style_plotly_figure(figure)
     try:
         st.plotly_chart(figure, key=key, width="stretch", alt=alt)
     except TypeError:  # purane Streamlit mein alt ya width nahi hota
@@ -109,7 +111,7 @@ def _render_city_churn(customers: pd.DataFrame) -> None:
         orientation="h",
         text=by_city["churn_rate"].map(format_percent),
         labels={"churn_rate": "Churned so far", "city": "City"},
-        color_discrete_sequence=["#4c6a92"],
+        color_discrete_sequence=[BOTTLE],
     )
     figure.update_layout(xaxis_tickformat=".0%", margin={"t": 10, "b": 10})
     _show_chart(figure, "overview_city_churn", "Share of customers churned in each city")

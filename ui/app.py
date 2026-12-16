@@ -12,7 +12,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ui import api_client
-from ui.settings import API_BASE_URL
+from ui.settings import (
+    API_BASE_URL,
+    DARK_BORDER,
+    DARK_POPUP,
+    LIGHT_BORDER,
+    LIGHT_POPUP,
+)
 from ui.views import (
     alerts,
     churn,
@@ -29,26 +35,53 @@ VERIFY_EVERY_SECONDS = 300  # token ko backend se 5 minute mein ek baar check ka
 SESSION_KEYS = ("token", "team_id", "role", "name", "verified_at")
 
 st.set_page_config(page_title="ChurnGuard", page_icon=":material/cell_tower:", layout="wide")
+if st.context.theme.type == "dark":
+    popup_background = DARK_POPUP
+    popup_border = DARK_BORDER
+else:
+    popup_background = LIGHT_POPUP
+    popup_border = LIGHT_BORDER
+
 st.markdown(
-    """
+    f"""
     <style>
-    .stMainBlockContainer { padding-top: 1.5rem; }
-    [data-testid="stMetric"] {
+    .stMainBlockContainer {{ padding-top: 1.5rem; }}
+    [data-testid="stMetric"] {{
         box-sizing: border-box;
         min-height: 7.25rem;
         border-radius: 0.75rem;
         padding: 0.75rem 1rem;
-        background: color-mix(in srgb, var(--secondary-background-color) 72%, transparent);
-    }
-    [data-testid="stMetricLabel"] p {
+        background-color: var(--secondary-background-color);
+    }}
+    [data-testid="stMetricLabel"] p {{
         white-space: normal;
         overflow-wrap: anywhere;
         line-height: 1.2;
-    }
-    [data-testid="stMetricValue"] {
+    }}
+    [data-testid="stMetricValue"] {{
         font-size: clamp(1.25rem, 2.2vw, 2rem);
         overflow-wrap: anywhere;
-    }
+    }}
+    [data-testid="stPlotlyChart"],
+    [data-testid="stDataFrame"],
+    [data-testid="stForm"] {{
+        box-sizing: border-box;
+        background-color: var(--secondary-background-color);
+        border: 1px solid var(--border-color);
+        border-radius: 0.75rem;
+        padding: 0.75rem;
+    }}
+    [data-baseweb="popover"],
+    [data-testid="stPopoverBody"],
+    [data-testid="stDialog"],
+    [role="dialog"] {{
+        background-color: {popup_background};
+        border: 1px solid {popup_border};
+    }}
+    [data-baseweb="menu"],
+    [role="listbox"] {{
+        background-color: {popup_background};
+    }}
     </style>
     """,
     unsafe_allow_html=True,

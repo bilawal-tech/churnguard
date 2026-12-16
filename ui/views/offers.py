@@ -5,12 +5,14 @@ import plotly.express as px
 import streamlit as st
 
 from ui.data import load_json, load_parquet, offers_uplift_table
+from ui.settings import BOTTLE
 from ui.views._components import (
     choice_control,
     format_count,
     format_percent,
     render_kpis,
     render_table,
+    style_plotly_figure,
 )
 
 NO_DATA = "Data not available yet"
@@ -27,6 +29,7 @@ OUTCOMES = (
 
 
 def _show_chart(figure, key: str, alt: str) -> None:
+    style_plotly_figure(figure)
     try:
         st.plotly_chart(figure, key=key, width="stretch", alt=alt)
     except TypeError:  # purane Streamlit mein alt ya width nahi hota
@@ -57,7 +60,7 @@ def _stats(row, key: str, scale: float):
 
 
 # --------------------------------------------------------------- summary
-def _render_summary(analysis: dict, data: pd.DataFrame) -> None:
+def _render_summary(analysis: dict) -> None:
     overall = analysis.get("overall") or {}
     render_kpis(
         {
@@ -127,7 +130,7 @@ def _render_acceptance(data: pd.DataFrame) -> None:
         orientation="h",
         text=chart["acceptance_rate"].map(format_percent),
         labels={"offer_type": "Offer type", "acceptance_rate": "Acceptance rate"},
-        color_discrete_sequence=["#4c6a92"],
+        color_discrete_sequence=[BOTTLE],
     )
     figure.update_layout(xaxis_tickformat=".0%", margin={"t": 10, "b": 10})
     _show_chart(figure, "offer_acceptance", "Acceptance rate by offer type")
@@ -177,7 +180,7 @@ def _verdict_table(data: pd.DataFrame) -> None:
     rows = []
     for _, row in data.iterrows():
         entry = {"offer_type": row["offer_type"]}
-        for label, key, _unit, scale, higher_is_better in OUTCOMES:
+        for _, key, _, scale, higher_is_better in OUTCOMES:
             stats = _stats(row, key, scale)
             entry[key] = "N/A" if stats is None else _verdict(stats[1], stats[2], higher_is_better)
         entry["n_treatment"] = row.get("n_treatment")
@@ -226,7 +229,7 @@ def _render_group_churn() -> None:
         x="offer_group",
         y="churn_rate",
         color="offer_group",
-        color_discrete_map={"treatment": "#4c6a92", "control": NEUTRAL},
+        color_discrete_map={"treatment": BOTTLE, "control": NEUTRAL},
         labels={"offer_group": "Group", "churn_rate": "Churn rate"},
     )
     figure.update_layout(yaxis_tickformat=".1%", margin={"t": 10, "b": 10}, showlegend=False)
@@ -262,7 +265,7 @@ def render() -> None:
 
     summary_tab, type_tab, detail_tab = st.tabs(["Summary", "By offer type", "Details"])
     with summary_tab:
-        _render_summary(analysis, data)
+        _render_summary(analysis)
     with type_tab:
         _render_by_type(data)
     with detail_tab:

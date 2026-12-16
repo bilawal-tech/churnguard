@@ -10,20 +10,21 @@ from plotly.subplots import make_subplots
 
 from ui import api_client
 from ui.data import load_parquet
+from ui.settings import AMBER, BOTTLE, GREY, RED
 from ui.views._components import (
     BADGE_ICONS,
-    format_count,
     format_percent,
     render_kpis,
     render_table,
+    style_plotly_figure,
 )
 
 NO_DATA = "Data not available yet"
 ALERT_CACHE_SECONDS = 30
-BLUE, GREY, RED, AMBER = "#4c6a92", "#8a94a0", "#c0392b", "#e08e0b"
 
 
 def _show_chart(figure, key: str, alt: str) -> None:
+    style_plotly_figure(figure)
     try:
         st.plotly_chart(figure, key=key, width="stretch", alt=alt)
     except TypeError:  # purane Streamlit mein alt ya width nahi hota
@@ -150,7 +151,7 @@ def _render_overview(tower_id: str, status, profile, performance) -> None:
     if chart.empty:
         st.info(NO_DATA)
         return
-    figure = px.bar(chart, x="Time of day", y="Average users", color_discrete_sequence=[BLUE])
+    figure = px.bar(chart, x="Time of day", y="Average users", color_discrete_sequence=[BOTTLE])
     figure.update_layout(margin={"t": 10, "b": 10}, height=300)
     _show_chart(figure, f"tower_bands_{tower_id}", "Average users by time of day")
 
@@ -170,7 +171,7 @@ def _render_trend(tower_id: str) -> None:
     if "active_users" in daily.columns:
         figure.add_trace(
             go.Scatter(x=daily["event_date"], y=daily["active_users"], name="Active users",
-                       line={"color": BLUE}),
+                       line={"color": BOTTLE}),
             secondary_y=False,
         )
     if "avg_signal" in daily.columns:

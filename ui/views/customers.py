@@ -15,6 +15,7 @@ from ui.views._components import (
     format_count,
     render_kpis,
     render_table,
+    style_plotly_figure,
 )
 
 NO_DATA = "Data not available yet"
@@ -30,6 +31,7 @@ ZONE_COLORS = {
 
 
 def _show_chart(figure, key: str, alt: str) -> None:
+    style_plotly_figure(figure)
     try:
         st.plotly_chart(figure, key=key, width="stretch", alt=alt)
     except TypeError:  # purane Streamlit mein alt ya width nahi hota
@@ -67,9 +69,9 @@ def _render_overview(ranked: pd.DataFrame, journey: pd.DataFrame) -> None:
 
     with st.expander("What do the zones mean?"):
         score_as_of = (
-            score_as_of_text(customers["score_as_of"].dropna().iloc[0])
-            if "score_as_of" in customers.columns
-            and customers["score_as_of"].notna().any()
+            score_as_of_text(ranked["score_as_of"].dropna().iloc[0])
+            if "score_as_of" in ranked.columns
+            and ranked["score_as_of"].notna().any()
             else "score date unavailable"
         )
         st.write(

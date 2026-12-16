@@ -3,9 +3,31 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
+from ui.settings import (
+    DARK_CHART_GRID,
+    DARK_TEXT,
+    LIGHT_CHART_GRID,
+    LIGHT_TEXT,
+)
+
 DEFAULT_MAX_ROWS = 500
+
+
+def style_plotly_figure(figure: go.Figure) -> None:
+    is_dark = st.context.theme.type == "dark"
+    text_color = DARK_TEXT if is_dark else LIGHT_TEXT
+    grid_color = DARK_CHART_GRID if is_dark else LIGHT_CHART_GRID
+    figure.update_layout(
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        font_color=text_color,
+        xaxis={"gridcolor": grid_color, "zerolinecolor": grid_color},
+        yaxis={"gridcolor": grid_color, "zerolinecolor": grid_color},
+    )
+
 
 # Emoji escape codes mein: file ke encoding par depend nahi karte.
 _RED = "\U0001F534"

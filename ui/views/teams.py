@@ -13,6 +13,7 @@ from ui.views._components import (
     format_count,
     render_kpis,
     render_table,
+    style_plotly_figure,
 )
 
 NO_DATA = "Data not available yet"
@@ -35,6 +36,7 @@ ALERT_LABELS = {
 
 
 def _show_chart(figure, key: str, alt: str) -> None:
+    style_plotly_figure(figure)
     try:
         st.plotly_chart(figure, key=key, width="stretch", alt=alt)
     except TypeError:  # purane Streamlit mein alt ya width nahi hota

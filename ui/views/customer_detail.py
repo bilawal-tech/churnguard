@@ -13,6 +13,7 @@ from ui.views._components import (
     format_count,
     format_percent,
     render_table,
+    style_plotly_figure,
 )
 
 NO_DATA = "Data not available yet"
@@ -20,6 +21,7 @@ GREEN, AMBER, RED, GREY = "#2e8b57", "#e08e0b", "#c0392b", "#8a94a0"
 
 
 def _show_chart(figure, key: str, alt: str) -> None:
+    style_plotly_figure(figure)
     try:
         st.plotly_chart(figure, key=key, width="stretch", alt=alt)
     except TypeError:  # purane Streamlit mein alt ya width nahi hota
