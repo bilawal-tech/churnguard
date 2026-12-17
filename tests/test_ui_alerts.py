@@ -1,4 +1,14 @@
-from ui.common import db, haversine_km, nearest_team, read_alerts, reset, set_status, sync_alerts
+from shared.geo import nearest_team as shared_nearest_team, to_pkt as shared_to_pkt
+from ui.common import (
+    db,
+    haversine_km,
+    nearest_team,
+    read_alerts,
+    reset,
+    set_status,
+    sync_alerts,
+    to_pkt as legacy_to_pkt,
+)
 
 TEAMS = [
     {"team_id": "FT0101", "city": "Karachi", "base_lat": 24.87, "base_lon": 67.02},
@@ -16,6 +26,10 @@ def test_nearest_team_same_city_only():
     assert nearest_team("Karachi", 24.865, 67.075, TEAMS)[0] == "FT0102"
     assert nearest_team("Lahore", 31.0, 74.0, TEAMS)[0] == "FT0201"
     assert nearest_team("Quetta", 30.2, 67.0, TEAMS) == (None, None)
+    assert shared_nearest_team("Karachi", 24.865, 67.075, TEAMS) == nearest_team(
+        "Karachi", 24.865, 67.075, TEAMS
+    )
+    assert legacy_to_pkt is shared_to_pkt
 
 
 def test_alert_flow(tmp_path):

@@ -1,7 +1,11 @@
+import os
+from datetime import datetime
+
 import pandas as pd
 
 from ui.data import (
     aggregate_tower_status_counts,
+    data_as_of_caption,
     filter_alerts,
     filter_towers,
     load_parquet,
@@ -134,3 +138,24 @@ def test_missing_parquet_returns_empty_dataframe(tmp_path):
 
     assert isinstance(result, pd.DataFrame)
     assert result.empty
+
+
+def test_data_as_of_caption_uses_score_date_and_file_mtime(tmp_path):
+    overview_path = tmp_path / "customer_overview.parquet"
+    pd.DataFrame({"score_as_of": ["2026-12-10"]}).to_parquet(
+        overview_path, index=False
+    )
+    modified_at = pd.Timestamp("2026-12-14 15:02").timestamp()
+    os.utime(overview_path, (modified_at, modified_at))
+
+    result = data_as_of_caption(tmp_path)
+
+    expected_update = datetime.fromtimestamp(modified_at).astimezone()
+    assert result == (
+        f"Data as of 2026-12-10 · files updated "
+        f"{expected_update:%Y-%m-%d %H:%M}"
+    )
+
+
+def test_data_as_of_caption_is_hidden_when_overview_is_missing(tmp_path):
+    assert data_as_of_caption(tmp_path) is None

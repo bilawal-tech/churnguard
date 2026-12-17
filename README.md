@@ -601,7 +601,7 @@ ui/                     Streamlit role-based dashboard
                         customer_detail, churn, offers, teams (9 pages)
     _components.py      Shared page components
   customer_tables.py    Customer table output builder
-  common.py             Shared helpers; tower_alerts imports nearest_team and to_pkt
+  common.py             Alert storage helpers; geo/time utilities are in shared/geo.py
 demo/                   Tower alert demo scripts
   tower_down.py         Create a tower-down alert demo
   tower_recover.py      Recover the demo tower

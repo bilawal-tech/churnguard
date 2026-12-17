@@ -47,9 +47,13 @@ class Settings(BaseSettings):
 
     @field_validator("JWT_SECRET")
     @classmethod
-    def jwt_secret_must_not_be_blank(cls, value: SecretStr) -> SecretStr:
-        if not value.get_secret_value().strip():
+    def jwt_secret_must_be_at_least_32_bytes(cls, value: SecretStr) -> SecretStr:
+        secret = value.get_secret_value()
+        if not secret.strip():
             raise ValueError("JWT_SECRET must not be blank")
+        secret_bytes = secret.encode("utf-8")
+        if len(secret_bytes) < 32:
+            raise ValueError("JWT_SECRET must be at least 32 UTF-8 bytes")
         return value
 
     @property

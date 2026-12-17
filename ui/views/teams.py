@@ -190,6 +190,7 @@ def _render_one_team(summary: pd.DataFrame, alerts: pd.DataFrame, towers: pd.Dat
 
 def render() -> None:
     st.title("Teams", icon=":material/groups_2:")
+    st.caption("Field-team alert workload and activity.")
     if st.session_state.get("role") != "management":
         st.warning("This page is only for the management role.")
         return

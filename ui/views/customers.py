@@ -202,6 +202,7 @@ def _render_list(ranked: pd.DataFrame) -> None:
 
 def render() -> None:
     st.title("Customers", icon=":material/groups:")
+    st.caption("Customer counts, risk zones and churn activity by city.")
     ranked = load_ranked_customers()
     if ranked.empty:
         st.info(NO_DATA)

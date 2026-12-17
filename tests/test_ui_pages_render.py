@@ -17,6 +17,13 @@ PAGE_NAMES = (
     "alerts",
 )
 
+PAGE_CAPTIONS = {
+    "customers": "Customer counts, risk zones and churn activity by city.",
+    "churn": "Churn model performance and customers at risk.",
+    "towers": "Status and performance across the tower network.",
+    "teams": "Field-team alert workload and activity.",
+}
+
 
 def _render_fixtures():
     ranked = pd.DataFrame(
@@ -353,6 +360,8 @@ render()
     ).run()
 
     assert not app.exception
+    if page_name in PAGE_CAPTIONS:
+        assert app.caption[0].value == PAGE_CAPTIONS[page_name]
     if page_name == "customers":
         assert any("2026-09-27" in element.value for element in app.markdown)
         assert any("NOT_SCORED" in element.value for element in app.markdown)

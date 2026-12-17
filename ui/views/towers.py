@@ -253,6 +253,7 @@ def _render_performance(towers: pd.DataFrame) -> None:
 
 def render() -> None:
     st.title("Towers", icon=":material/cell_tower:")
+    st.caption("Status and performance across the tower network.")
     towers = _load_tower_table()
     if towers.empty:
         st.info(NO_DATA)

@@ -42,31 +42,41 @@ def main() -> None:
         Base.metadata.create_all(engine)
         session_factory = create_session_factory(engine)
         with session_factory() as session:
-            existing_ids = set(
-                session.scalars(
-                    select(User.team_id).where(User.team_id.in_([item[0] for item in accounts]))
+            existing_users = {
+                user.team_id: user
+                for user in session.scalars(
+                    select(User).where(User.team_id.in_([item[0] for item in accounts]))
                 ).all()
-            )
-            if existing_ids:
+            }
+            if existing_users and len(existing_users) != len(accounts):
+                expected_ids = {team_id for team_id, _, _ in accounts}
+                missing_ids = sorted(expected_ids.difference(existing_users))
                 raise RuntimeError(
-                    "Demo accounts already exist: " + ", ".join(sorted(existing_ids))
+                    "Demo accounts are incomplete; missing: " + ", ".join(missing_ids)
                 )
+
             password_hash = hash_password(password)
-            session.add_all(
-                [
-                    User(
-                        team_id=team_id,
-                        name=name,
-                        role=role,
-                        password_hash=password_hash,
-                    )
-                    for team_id, name, role in accounts
-                ]
-            )
+            if existing_users:
+                for user in existing_users.values():
+                    user.password_hash = password_hash
+                output = "Demo account passwords updated: FT0101, RT01, MG01"
+            else:
+                session.add_all(
+                    [
+                        User(
+                            team_id=team_id,
+                            name=name,
+                            role=role,
+                            password_hash=password_hash,
+                        )
+                        for team_id, name, role in accounts
+                    ]
+                )
+                output = "Demo accounts created: FT0101, RT01, MG01"
             session.commit()
     finally:
         engine.dispose()
-    print("Demo accounts created: FT0101, RT01, MG01")
+    print(output)
 
 
 if __name__ == "__main__":

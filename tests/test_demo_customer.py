@@ -68,7 +68,12 @@ def test_customer_silent_then_cleanup_restores_customer_parquets(tmp_path, capsy
                         "silent_days": 3,
                         "churn_probability": 0.75,
                         "zone": "RED",
-                    }
+                    },
+                    {
+                        "silent_days": 7,
+                        "churn_probability": 0.6,
+                        "zone": "AMBER",
+                    },
                 ],
             }
         ),
@@ -108,6 +113,13 @@ def test_customer_silent_then_cleanup_restores_customer_parquets(tmp_path, capsy
         journey, original["customer_journey"], check_dtype=True
     )
     assert "probability 0.200000 -> 0.750000" in capsys.readouterr().out
+
+    customer_silent("C1", 7, data_dir, whatif_path)
+    changed_output = capsys.readouterr().out
+    assert "probability 0.200000 -> 0.600000" in changed_output
+    assert "zone GREEN -> AMBER" in changed_output
+    updated_daily = pd.read_parquet(data_dir / "customer_daily_30d.parquet")
+    assert updated_daily.loc[0, "data_mb"] == 0
 
     state = json.loads(
         (data_dir / "_demo_backup" / "demo_state.json").read_text(encoding="utf-8")

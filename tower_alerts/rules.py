@@ -4,7 +4,7 @@ from typing import Any
 
 import pandas as pd
 
-from ui.common import nearest_team, to_pkt
+from shared.geo import nearest_team, to_pkt
 
 HIGH_SIGNAL_THRESHOLD_DBM = -105.0
 MEDIUM_DEGRADED_HOURS = 6.0

@@ -78,11 +78,11 @@ def customer_silent(
         else Path.cwd() / WHATIF_PATH
     )
     scenario = _whatif_result(result_path, customer_id, silent_days)
-    ensure_backup(data_dir, required_files=())
+    backup_path = ensure_backup(data_dir, required_files=())
 
-    overview_original = read_parquet(data_dir, "customer_overview.parquet")
-    scores_original = read_parquet(data_dir, "churn_scores.parquet")
-    daily_original = read_parquet(data_dir, "customer_daily_30d.parquet")
+    overview_original = read_parquet(backup_path, "customer_overview.parquet")
+    scores_original = read_parquet(backup_path, "churn_scores.parquet")
+    daily_original = read_parquet(backup_path, "customer_daily_30d.parquet")
     overview_index = _customer_row(
         overview_original, customer_id, "customer_overview"
     )

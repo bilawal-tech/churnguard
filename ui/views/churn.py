@@ -267,6 +267,7 @@ def _render_risk() -> None:
 
 def render() -> None:
     st.title("Churn", icon=":material/monitoring:")
+    st.caption("Churn model performance and customers at risk.")
     metrics = load_json("churn_metrics.json")
     if metrics is None:
         st.info("Churn model results: " + NO_DATA)

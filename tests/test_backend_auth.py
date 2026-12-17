@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 
-os.environ.setdefault("JWT_SECRET", "test-import-only-secret")
+os.environ.setdefault("JWT_SECRET", "test-import-only-secret-long-enough-for-32-bytes")
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -80,7 +80,7 @@ def client(tmp_path):
     settings = Settings(
         _env_file=None,
         DATABASE_URL="sqlite://",
-        JWT_SECRET="test-secret-for-signing",
+        JWT_SECRET="test-secret-for-signing-long-enough-for-32-bytes",
         INVITE_CODE_RT="retention-code",
         INVITE_CODE_MG="management-code",
         UI_DATA_DIR=ui_dir,
@@ -115,6 +115,22 @@ def _token(client: TestClient, team_id: str) -> str:
     )
     assert response.status_code == 200
     return response.json()["access_token"]
+
+
+def test_jwt_secret_requires_at_least_32_bytes():
+    from pydantic import ValidationError
+
+    with pytest.raises(
+        ValidationError, match="JWT_SECRET must be at least 32 UTF-8 bytes"
+    ):
+        Settings(_env_file=None, JWT_SECRET="x" * 31)
+
+    Settings(_env_file=None, JWT_SECRET="x" * 32)
+    with pytest.raises(
+        ValidationError, match="JWT_SECRET must be at least 32 UTF-8 bytes"
+    ):
+        Settings(_env_file=None, JWT_SECRET="é" * 15)
+    Settings(_env_file=None, JWT_SECRET="é" * 16)
 
 
 def test_signup_valid_invalid_duplicate_and_weak_password(client: TestClient):

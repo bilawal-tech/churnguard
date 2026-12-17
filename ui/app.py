@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ui import api_client
+from ui.data import data_as_of_caption
 from ui.settings import (
     API_BASE_URL,
     DARK_BORDER,
@@ -142,6 +143,9 @@ def _sidebar() -> None:
         st.caption(f"Team {st.session_state['team_id']}")
         st.caption(f"Role · {str(st.session_state['role']).upper()}")
         st.caption(st.session_state["name"])
+        freshness_caption = data_as_of_caption()
+        if freshness_caption is not None:
+            st.caption(freshness_caption)
         if st.button("Logout", icon=":material/logout:", width="stretch"):
             for key in SESSION_KEYS:
                 st.session_state[key] = None

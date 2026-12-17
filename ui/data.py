@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,28 @@ def score_as_of_text(value: Any) -> str:
     if value is None or pd.isna(value):
         return "score date unavailable"
     return pd.Timestamp(value).strftime("%Y-%m-%d")
+
+
+def data_as_of_caption(data_dir: str | Path = UI_DATA_DIR) -> str | None:
+    """Return a lightweight freshness caption for the customer overview file."""
+    overview_path = Path(data_dir) / PARQUET_FILES["customer_overview"]
+    if not overview_path.is_file():
+        return None
+
+    scores = load_parquet(
+        "customer_overview",
+        data_dir,
+        columns=("score_as_of",),
+    )
+    score_date = (
+        score_as_of_text(scores["score_as_of"].dropna().iloc[0])
+        if not scores.empty
+        and "score_as_of" in scores.columns
+        and scores["score_as_of"].notna().any()
+        else "score date unavailable"
+    )
+    updated_at = datetime.fromtimestamp(overview_path.stat().st_mtime).astimezone()
+    return f"Data as of {score_date} · files updated {updated_at:%Y-%m-%d %H:%M}"
 
 
 @st.cache_data(ttl=CACHE_SECONDS, show_spinner=False)

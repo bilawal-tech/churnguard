@@ -94,7 +94,7 @@ def test_tower_down_then_cleanup_restores_original_rows_and_keeps_first_backup(t
     original = _make_data(data_dir)
     db_path = tmp_path / "alerts.sqlite"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path.as_posix()}")
-    monkeypatch.setenv("JWT_SECRET", "test-demo-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-demo-secret-long-enough-for-32-bytes")
     monkeypatch.delenv("INVITE_CODE_RT", raising=False)
     monkeypatch.delenv("INVITE_CODE_MG", raising=False)
 
@@ -124,7 +124,7 @@ def test_tower_down_then_cleanup_restores_original_rows_and_keeps_first_backup(t
     settings = Settings(
         _env_file=None,
         DATABASE_URL=f"sqlite:///{db_path.as_posix()}",
-        JWT_SECRET="test-demo-secret",
+        JWT_SECRET="test-demo-secret-long-enough-for-32-bytes",
     )
     engine = create_database_engine(settings)
     Base.metadata.create_all(engine)
@@ -243,7 +243,7 @@ def test_parquet_directory_is_restored_and_cleanup_without_db_tables_is_safe(tmp
     status_path.mkdir()
     _write(original, status_path / "part-0.parquet")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{(tmp_path / 'empty.sqlite').as_posix()}")
-    monkeypatch.setenv("JWT_SECRET", "test-demo-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-demo-secret-long-enough-for-32-bytes")
 
     tower_down("T02011", data_dir=data_dir)
     assert status_path.is_dir()
