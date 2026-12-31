@@ -20,6 +20,7 @@ logistic-regression baseline are compared by PR-AUC.
 
 Outputs include test metrics, base rate, top-percent outage recall, lead time,
 cause recall, current ML tower risk, and a rule/ML combined severity table.
+Team assignment uses the nearest field team in the same city for all towers.
 
 The current `data/ui/tower_ml_eval.json` reports 393 positive and 52,179
 negative training rows, and 175 positive and 25,393 negative test rows.

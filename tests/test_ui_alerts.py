@@ -1,4 +1,10 @@
-from shared.geo import nearest_team as shared_nearest_team, to_pkt as shared_to_pkt
+import pandas as pd
+
+from shared.geo import (
+    assign_teams,
+    nearest_team as shared_nearest_team,
+    to_pkt as shared_to_pkt,
+)
 from ui.common import (
     db,
     haversine_km,
@@ -30,6 +36,26 @@ def test_nearest_team_same_city_only():
         "Karachi", 24.865, 67.075, TEAMS
     )
     assert legacy_to_pkt is shared_to_pkt
+
+
+def test_assign_teams_uses_sorted_tie_break_and_returns_missing_count():
+    towers = pd.DataFrame(
+        [
+            {"tower_id": "T1", "city": "Karachi", "lat": 24.87, "lon": 67.02},
+            {"tower_id": "T2", "city": "Quetta", "lat": 30.2, "lon": 67.0},
+        ]
+    )
+    teams = pd.DataFrame(
+        [
+            {"team_id": "FT-Z", "city": "Karachi", "base_lat": 24.87, "base_lon": 67.02},
+            {"team_id": "FT-A", "city": "Karachi", "base_lat": 24.87, "base_lon": 67.02},
+        ]
+    )
+
+    assigned, missing_count = assign_teams(towers, teams)
+
+    assert assigned["team_id"].tolist() == ["FT-A", None]
+    assert missing_count == 1
 
 
 def test_alert_flow(tmp_path):

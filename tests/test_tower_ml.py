@@ -9,9 +9,64 @@ pytest.importorskip("sklearn")
 
 from tower_ml.train import (
     _save_model,
+    build_combined_risk,
     make_dataset,
     make_time_split,
 )
+from shared.geo import assign_teams
+
+
+def test_assign_teams_and_combined_risk_cover_ml_only_and_missing_city():
+    towers = pd.DataFrame(
+        [
+            {"tower_id": "T-A", "city": "Alpha", "lat": 24.0, "lon": 67.0},
+            {"tower_id": "T-B", "city": "Alpha", "lat": 24.0, "lon": 67.1},
+            {"tower_id": "T-C", "city": "NoTeamCity", "lat": 30.0, "lon": 70.0},
+        ]
+    )
+    teams = pd.DataFrame(
+        [
+            {"team_id": "FT-Z", "city": "Alpha", "base_lat": 24.0, "base_lon": 67.0},
+            {"team_id": "FT-A", "city": "Alpha", "base_lat": 24.0, "base_lon": 67.0},
+        ]
+    )
+    assigned, missing_count = assign_teams(towers, teams)
+    assert assigned.set_index("tower_id").loc["T-A", "team_id"] == "FT-A"
+    assert pd.isna(assigned.set_index("tower_id").loc["T-C", "team_id"])
+    assert missing_count == 1
+
+    risk_a = pd.DataFrame(
+        [{"tower_id": "T-A", "severity": "HIGH", "team_id": "FT-A-KEEP"}]
+    )
+    risk_ml = pd.DataFrame(
+        [
+            {"tower_id": "T-A", "risk_score_24h": 0.1},
+            {"tower_id": "T-B", "risk_score_24h": 0.8},
+            {"tower_id": "T-C", "risk_score_24h": 0.8},
+        ]
+    )
+    combined = build_combined_risk(risk_a, risk_ml, towers, teams).set_index("tower_id")
+    assert combined.loc["T-A", "team_id"] == "FT-A-KEEP"
+    assert combined.loc["T-B", "team_id"] == "FT-A"
+    assert pd.isna(combined.loc["T-C", "team_id"])
+    assert combined.loc["T-C", "final_severity"] == "HIGH"
+
+
+def test_build_combined_risk_warns_for_alerts_without_a_city_team(capsys):
+    towers = pd.DataFrame(
+        [{"tower_id": "T1", "city": "NoTeamCity", "lat": 30.0, "lon": 70.0}]
+    )
+    teams = pd.DataFrame(
+        columns=["team_id", "city", "base_lat", "base_lon"]
+    )
+    combined = build_combined_risk(
+        pd.DataFrame(columns=["tower_id", "severity", "team_id"]),
+        pd.DataFrame([{"tower_id": "T1", "risk_score_24h": 0.8}]),
+        towers,
+        teams,
+    )
+    assert pd.isna(combined.loc[0, "team_id"])
+    assert "Warning: 1 alerted tower(s)" in capsys.readouterr().out
 
 
 def test_make_dataset_label_and_repeat_outage_exclusion():
@@ -346,8 +401,37 @@ def test_main_score_only_writes_outputs_without_overwriting_training_files(
     tower_dir = silver_dir / "dim_tower"
     tower_dir.mkdir(parents=True)
     pd.DataFrame(
-        [{"tower_id": "T1", "tower_type": "4G", "capacity_users": 200}]
+        [
+            {
+                "tower_id": "T1",
+                "tower_type": "4G",
+                "capacity_users": 200,
+                "city": "Karachi",
+                "lat": 24.86,
+                "lon": 67.01,
+            },
+            {
+                "tower_id": "T2",
+                "tower_type": "4G",
+                "capacity_users": 200,
+                "city": "Karachi",
+                "lat": 24.87,
+                "lon": 67.02,
+            },
+        ]
     ).to_parquet(tower_dir / "part-0.parquet", index=False)
+    team_dir = silver_dir / "dim_field_team"
+    team_dir.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {
+                "team_id": "FT-KHI",
+                "city": "Karachi",
+                "base_lat": 24.86,
+                "base_lon": 67.01,
+            }
+        ]
+    ).to_parquet(team_dir / "part-0.parquet", index=False)
 
     ui_dir = tmp_path / "ui"
     ui_dir.mkdir()

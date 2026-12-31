@@ -9,6 +9,7 @@ import pandas as pd
 
 from live.atomic import write_parquet_atomic
 from live.io import read_silver_parquet
+from shared.geo import assign_teams
 
 SILVER_DIR = Path("data/silver")
 UI_DIR = Path("data/ui")
@@ -86,10 +87,11 @@ def build_tower_status(
     tower_risk: pd.DataFrame,
     alert_history: pd.DataFrame,
     as_of_date: pd.Timestamp,
+    teams: pd.DataFrame,
 ) -> pd.DataFrame:
     _require_columns(
         towers,
-        ["tower_id", "city", "zone"],
+        ["tower_id", "city", "zone", "lat", "lon"],
         "dim_tower",
     )
     _require_columns(
@@ -97,6 +99,19 @@ def build_tower_status(
         ["tower_id", "event_date", "health", "signal_dbm", "load", "active_users"],
         "fact_tower_metrics",
     )
+    assigned_towers, missing_team_count = assign_teams(
+        towers[["tower_id", "city", "lat", "lon"]],
+        teams[["team_id", "city", "base_lat", "base_lon"]],
+    )
+    teams_by_tower = (
+        assigned_towers.drop_duplicates("tower_id")
+        .set_index("tower_id")["team_id"]
+    )
+    if missing_team_count:
+        print(
+            "Warning: "
+            f"{missing_team_count} tower(s) have no same-city field team"
+        )
 
     metrics = metrics.copy()
     metrics["event_date"] = pd.to_datetime(metrics["event_date"]).dt.normalize()
@@ -114,7 +129,7 @@ def build_tower_status(
     )
 
     risk = tower_risk.copy()
-    risk_columns = {"tower_id", "severity", "team_id"}
+    risk_columns = {"tower_id", "severity"}
     if not risk_columns.issubset(risk.columns):
         risk = pd.DataFrame(columns=list(risk_columns))
 
@@ -162,11 +177,7 @@ def build_tower_status(
         else:
             status = "WORKING"
 
-        team_id = (
-            active_risk.loc[tower_id, "team_id"]
-            if tower_id in active_risk.index and "team_id" in active_risk.columns
-            else None
-        )
+        team_id = teams_by_tower.get(tower_id)
         row = {
             "tower_id": tower_id,
             "as_of_date": as_of_date,
@@ -715,7 +726,7 @@ def main(argv=None) -> None:
     )
     towers = pd.read_parquet(
         SILVER_DIR / "dim_tower",
-        columns=["tower_id", "city", "zone", "capacity_users"],
+        columns=["tower_id", "city", "zone", "capacity_users", "lat", "lon"],
     )
     customers = pd.read_parquet(
         SILVER_DIR / "dim_customer",
@@ -727,7 +738,7 @@ def main(argv=None) -> None:
     )
     teams = pd.read_parquet(
         SILVER_DIR / "dim_field_team",
-        columns=["team_id", "city"],
+        columns=["team_id", "city", "base_lat", "base_lon"],
     )
     alert_history = pd.read_parquet(UI_DIR / "tower_alerts_history.parquet")
     tower_risk = pd.read_parquet(UI_DIR / "tower_risk.parquet")
@@ -741,7 +752,7 @@ def main(argv=None) -> None:
     usage = _read_usage_window(usage_start, as_of_date, SILVER_DIR)
 
     tower_status = build_tower_status(
-        towers, metrics, outages, tower_risk, alert_history, as_of_date
+        towers, metrics, outages, tower_risk, alert_history, as_of_date, teams
     )
     tower_performance = build_tower_performance(
         towers, metrics, outages, usage, alert_history, as_of_date

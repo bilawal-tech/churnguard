@@ -53,6 +53,15 @@ def client(tmp_path):
                     "city": "South",
                     "zone": "AMBER",
                 },
+                {
+                    "tower_id": "T-C",
+                    "as_of_date": "2026-07-28",
+                    "status": "ACTIVE",
+                    "health": "GOOD",
+                    "team_id": "FT0101",
+                    "city": "North",
+                    "zone": "GREEN",
+                },
             ]
         ),
         ui_dir / "tower_status.parquet",
@@ -71,6 +80,12 @@ def client(tmp_path):
                     "final_severity": "MEDIUM",
                     "source": "combined",
                     "team_id": "FT0202",
+                },
+                {
+                    "tower_id": "T-C",
+                    "final_severity": "MEDIUM",
+                    "source": "ml",
+                    "team_id": None,
                 },
             ]
         ),
@@ -194,8 +209,14 @@ def test_field_alert_scope_and_status_audit(client: TestClient):
 
     alerts = client.get("/api/tower/alerts", headers=headers)
     assert alerts.status_code == 200
-    assert [item["alert_id"] for item in alerts.json()] == ["T-A:2026-07-28"]
+    assert [item["alert_id"] for item in alerts.json()] == [
+        "T-A:2026-07-28",
+        "T-C:2026-07-28",
+    ]
     assert alerts.json()[0]["status"] == "OPEN"
+    ml_only_alert = next(item for item in alerts.json() if item["tower_id"] == "T-C")
+    assert ml_only_alert["team_id"] == "FT0101"
+    assert ml_only_alert["source"] == "ml"
 
     foreign = client.patch(
         "/api/tower/alerts/T-B:2026-07-28/status",

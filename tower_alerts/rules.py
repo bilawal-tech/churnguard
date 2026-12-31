@@ -4,7 +4,7 @@ from typing import Any
 
 import pandas as pd
 
-from shared.geo import nearest_team, to_pkt
+from shared.geo import assign_teams, to_pkt
 
 HIGH_SIGNAL_THRESHOLD_DBM = -105.0
 MEDIUM_DEGRADED_HOURS = 6.0
@@ -133,11 +133,27 @@ def _daily_signal(
     return float(signal_dbm)
 
 
-def _nearest_team_id(city: Any, lat: Any, lon: Any, teams: list[dict]) -> Any:
-    if pd.isna(city) or pd.isna(lat) or pd.isna(lon):
-        return None
-    nearest = nearest_team(city, float(lat), float(lon), teams)
-    return nearest[0]
+def _nearest_team_id(
+    city: Any,
+    lat: Any,
+    lon: Any,
+    teams: list[dict],
+) -> tuple[Any, int]:
+    tower_frame = pd.DataFrame(
+        [
+            {
+                "tower_id": "__single_tower__",
+                "city": city,
+                "lat": lat,
+                "lon": lon,
+            }
+        ]
+    )
+    assigned, missing_team_count = assign_teams(
+        tower_frame,
+        pd.DataFrame(teams, columns=["team_id", "city", "base_lat", "base_lon"]),
+    )
+    return assigned.iloc[0]["team_id"], missing_team_count
 
 
 def evaluate_alerts(
@@ -168,6 +184,8 @@ def evaluate_alerts(
         for tower_id, group in outage_rows.groupby("tower_id", dropna=True)
     }
     records: list[dict[str, Any]] = []
+    missing_team_towers: set[object] = set()
+    team_assignments: dict[object, Any] = {}
 
     for tower_id, tower_metrics in readings.groupby("tower_id", sort=False):
         tower_metrics = tower_metrics.sort_values("event_time", kind="stable").reset_index(drop=True)
@@ -263,12 +281,17 @@ def evaluate_alerts(
             else:
                 continue
 
-            team_id = _nearest_team_id(
-                tower["city"],
-                tower["lat"],
-                tower["lon"],
-                team_rows,
-            )
+            if tower_id not in team_assignments:
+                team_id, missing_team_count = _nearest_team_id(
+                    tower["city"],
+                    tower["lat"],
+                    tower["lon"],
+                    team_rows,
+                )
+                team_assignments[tower_id] = team_id
+                if missing_team_count:
+                    missing_team_towers.add(tower_id)
+            team_id = team_assignments[tower_id]
             records.append(
                 {
                     "tower_id": tower_id,
@@ -286,6 +309,11 @@ def evaluate_alerts(
                 }
             )
 
+    if missing_team_towers:
+        print(
+            "Warning: "
+            f"{len(missing_team_towers)} tower(s) have no same-city field team"
+        )
     history = pd.DataFrame.from_records(records)
     if history.empty:
         history = pd.DataFrame(columns=RISK_COLUMNS)

@@ -15,6 +15,7 @@ This module builds five parquet tables and one daily drill-down table under
 `Aaj` is the maximum `event_date` in `fact_tower_metrics`. The 30-day window
 includes the current date and the preceding 29 dates. All output tables include
 `tower_id` and `as_of_date` where applicable.
+Team assignment uses the nearest field team in the same city for all towers.
 
 Performance weights are constants in `tower_tables/run.py`: uptime 50,
 degraded quality 20, dropped calls 20, and alerts 10. Dropped-call count is

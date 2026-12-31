@@ -16,8 +16,26 @@ AS_OF = pd.Timestamp("2026-04-30")
 def test_tower_status_uses_outage_before_alert_status():
     towers = pd.DataFrame(
         [
-            {"tower_id": "T1", "city": "Karachi", "zone": "South"},
-            {"tower_id": "T2", "city": "Lahore", "zone": "North"},
+            {
+                "tower_id": "T1",
+                "city": "Karachi",
+                "zone": "South",
+                "lat": 24.86,
+                "lon": 67.01,
+            },
+            {
+                "tower_id": "T2",
+                "city": "Lahore",
+                "zone": "North",
+                "lat": 31.52,
+                "lon": 74.36,
+            },
+        ]
+    )
+    teams = pd.DataFrame(
+        [
+            {"team_id": "FT-KHI", "city": "Karachi", "base_lat": 24.86, "base_lon": 67.01},
+            {"team_id": "FT-LHR", "city": "Lahore", "base_lat": 31.52, "base_lon": 74.36},
         ]
     )
     metrics = pd.DataFrame(
@@ -58,12 +76,15 @@ def test_tower_status_uses_outage_before_alert_status():
     )
 
     status = build_tower_status(
-        towers, metrics, outages, risk, history, AS_OF
+        towers, metrics, outages, risk, history, AS_OF, teams
     ).set_index("tower_id")
 
     assert status.loc["T1", "status"] == "DOWN"
     assert status.loc["T2", "status"] == "ALERT_HIGH"
     assert status.loc["T2", "last_alert_date"] == AS_OF
+    assert status.loc["T1", "team_id"] == "FT-KHI"
+    assert status.loc["T2", "team_id"] == "FT-LHR"
+    assert status["team_id"].notna().all()
 
 
 def test_tower_performance_ranks_and_tiers():

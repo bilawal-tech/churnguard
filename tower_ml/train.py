@@ -18,6 +18,7 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 
 from live.atomic import write_json_atomic, write_parquet_atomic
 from live.io import read_silver_parquet
+from shared.geo import assign_teams
 
 SILVER_DIR = Path("data/silver")
 UI_DIR = Path("data/ui")
@@ -565,6 +566,8 @@ def build_current_ml_risk(
 def build_combined_risk(
     tower_risk_a: pd.DataFrame,
     tower_risk_ml: pd.DataFrame,
+    towers: pd.DataFrame,
+    teams: pd.DataFrame,
 ) -> pd.DataFrame:
     tower_risk_a = tower_risk_a.copy()
     tower_risk_ml = tower_risk_ml.copy()
@@ -579,6 +582,14 @@ def build_combined_risk(
 
     a_by_tower = tower_risk_a.drop_duplicates("tower_id").set_index("tower_id")
     ml_by_tower = tower_risk_ml.drop_duplicates("tower_id").set_index("tower_id")
+    assigned_towers, _ = assign_teams(
+        towers[["tower_id", "city", "lat", "lon"]],
+        teams[["team_id", "city", "base_lat", "base_lon"]],
+    )
+    nearest_team_by_tower = (
+        assigned_towers.drop_duplicates("tower_id")
+        .set_index("tower_id")["team_id"]
+    )
     rows = []
     for tower_id in all_towers:
         severity_a = (
@@ -611,11 +622,11 @@ def build_combined_risk(
             if not has_b or rank.get(severity_a, 0) >= rank[severity_b]
             else severity_b
         )
-        team_id = (
-            a_by_tower.loc[tower_id, "team_id"]
-            if tower_id in a_by_tower.index and "team_id" in a_by_tower.columns
-            else None
-        )
+        team_id = nearest_team_by_tower.get(tower_id)
+        if tower_id in a_by_tower.index and "team_id" in a_by_tower.columns:
+            a_team_id = a_by_tower.loc[tower_id, "team_id"]
+            if pd.notna(a_team_id) and str(a_team_id).strip():
+                team_id = a_team_id
         rows.append(
             {
                 "tower_id": tower_id,
@@ -626,7 +637,26 @@ def build_combined_risk(
                 "team_id": team_id,
             }
         )
-    return pd.DataFrame(rows)
+    combined = pd.DataFrame(
+        rows,
+        columns=[
+            "tower_id",
+            "severity_a",
+            "risk_score_b",
+            "final_severity",
+            "source",
+            "team_id",
+        ],
+    )
+    missing_alert_teams = (
+        combined["final_severity"].notna() & combined["team_id"].isna()
+    )
+    if missing_alert_teams.any():
+        print(
+            "Warning: "
+            f"{int(missing_alert_teams.sum())} alerted tower(s) have no same-city field team"
+        )
+    return combined
 
 
 def module_a_comparison(
@@ -792,7 +822,11 @@ def main(argv=None) -> None:
     requested_date = date.fromisoformat(args.as_of_date) if args.as_of_date else None
     towers = pd.read_parquet(
         SILVER_DIR / "dim_tower",
-        columns=["tower_id", "tower_type", "capacity_users"],
+        columns=["tower_id", "tower_type", "capacity_users", "city", "lat", "lon"],
+    )
+    teams = pd.read_parquet(
+        SILVER_DIR / "dim_field_team",
+        columns=["team_id", "city", "base_lat", "base_lon"],
     )
     if args.score_only and requested_date is not None:
         metrics = _read_score_metrics(
@@ -906,6 +940,8 @@ def main(argv=None) -> None:
     tower_alerts_combined = build_combined_risk(
         tower_risk_a,
         tower_risk_ml,
+        towers,
+        teams,
     )
 
     UI_DIR.mkdir(parents=True, exist_ok=True)
