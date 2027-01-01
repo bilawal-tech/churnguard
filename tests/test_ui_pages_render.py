@@ -1,9 +1,13 @@
 import importlib
+from pathlib import Path
 
 import pandas as pd
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
+
+APP_PATH = Path(__file__).resolve().parents[1] / "ui" / "app.py"
 
 PAGE_NAMES = (
     "customers",
@@ -365,3 +369,112 @@ render()
     if page_name == "customers":
         assert any("2026-09-27" in element.value for element in app.markdown)
         assert any("NOT_SCORED" in element.value for element in app.markdown)
+
+
+def test_logged_out_app_registers_only_hidden_login_page(monkeypatch):
+    from ui import api_client
+
+    monkeypatch.setattr(api_client, "signup_enabled", lambda: False)
+    original_navigation = st.navigation
+    navigation_calls = []
+    tab_calls = []
+    original_tabs = st.tabs
+
+    def capture_tabs(labels):
+        tab_calls.append(list(labels))
+        return original_tabs(labels)
+
+    def capture_navigation(pages, *, position="sidebar", **kwargs):
+        navigation_calls.append((position, list(pages)))
+        return original_navigation(pages, position=position, **kwargs)
+
+    monkeypatch.setattr(st, "navigation", capture_navigation)
+    monkeypatch.setattr(st, "tabs", capture_tabs)
+
+    app = AppTest.from_file(str(APP_PATH))
+    app.context = {"theme": "light"}
+    app.run()
+
+    assert not app.exception
+    assert len(navigation_calls) == 1
+    position, pages = navigation_calls[0]
+    assert position == "hidden"
+    assert [page.title for page in pages] == ["Login"]
+    assert pages[0].url_path == ""
+    assert app.title[0].value == "ChurnGuard"
+    assert tab_calls == [["Login"]]
+
+
+def test_logout_clears_auth_navigation_and_widget_state(monkeypatch):
+    from ui import data
+    from ui import api_client
+
+    monkeypatch.setattr(data, "data_as_of_caption", lambda: None)
+    monkeypatch.setattr(api_client, "signup_enabled", lambda: True)
+    original_navigation = st.navigation
+
+    class NavigationStub:
+        def run(self):
+            return None
+
+    def skip_protected_pages(pages, *, position="sidebar", **kwargs):
+        if position == "hidden":
+            return original_navigation(pages, position=position, **kwargs)
+        return NavigationStub()
+
+    monkeypatch.setattr(st, "navigation", skip_protected_pages)
+
+    app = AppTest.from_file(str(APP_PATH))
+    app.context = {"theme": "light"}
+    app.session_state["token"] = "test-token"
+    app.session_state["team_id"] = "MG0001"
+    app.session_state["role"] = "management"
+    app.session_state["name"] = "Test"
+    app.session_state["verified_at"] = 10**10
+    app.session_state["signup_team_id"] = "stale-team"
+    app.session_state["widget_probe"] = "stale-widget"
+    app.run()
+    assert not app.exception
+
+    app.button[0].click().run()
+
+    assert not app.exception
+    for key in ("token", "team_id", "role", "name", "verified_at"):
+        assert app.session_state.get(key) is None
+    for key in ("navigation_mode", "tower_detail_page", "customer_detail_page"):
+        assert key not in app.session_state
+    assert "widget_probe" not in app.session_state
+    assert app.session_state["signup_team_id"] == ""
+
+
+def test_retention_navigation_does_not_register_teams(monkeypatch):
+    from ui import data
+
+    monkeypatch.setattr(data, "data_as_of_caption", lambda: None)
+    registered_pages = []
+
+    class NavigationStub:
+        def run(self):
+            return None
+
+    def capture_navigation(pages, *, position="sidebar", **kwargs):
+        registered_pages.extend(
+            page
+            for section_pages in pages.values()
+            for page in section_pages
+        )
+        return NavigationStub()
+
+    monkeypatch.setattr(st, "navigation", capture_navigation)
+
+    app = AppTest.from_file(str(APP_PATH))
+    app.context = {"theme": "light"}
+    app.session_state["token"] = "test-token"
+    app.session_state["team_id"] = "RT0001"
+    app.session_state["role"] = "retention"
+    app.session_state["name"] = "Test"
+    app.session_state["verified_at"] = 10**10
+    app.run()
+
+    assert not app.exception
+    assert "Teams" not in {page.title for page in registered_pages}

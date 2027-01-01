@@ -36,8 +36,7 @@ def _session_token() -> str:
 
 
 def _clear_session() -> None:
-    for key in ("token", "team_id", "role", "name", "verified_at"):
-        st.session_state[key] = None
+    st.session_state.clear()
 
 
 def _error_message(response: httpx.Response) -> str:
@@ -118,6 +117,13 @@ def signup(
         },
         authenticated=False,
     )
+
+
+def signup_enabled() -> bool:
+    result = _request("GET", "/api/auth/config", authenticated=False)
+    if not isinstance(result, dict) or type(result.get("signup_enabled")) is not bool:
+        raise APIError("The API returned an invalid auth config response.")
+    return result["signup_enabled"]
 
 
 def me() -> dict[str, Any]:

@@ -96,23 +96,28 @@ def signup(
     session: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AuthResponse:
+    if not settings.SIGNUP_ENABLED:
+        raise HTTPException(status_code=403, detail="Sign up is disabled")
+
     team_id = body.team_id.strip().upper()
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Name must not be blank")
     role = _role_for_team_id(team_id)
 
+    expected_code = {
+        "field": settings.INVITE_CODE_FT,
+        "retention": settings.INVITE_CODE_RT,
+        "management": settings.INVITE_CODE_MG,
+    }[role].get_secret_value()
+    if not expected_code or not body.invite_code or not hmac.compare_digest(
+        body.invite_code, expected_code
+    ):
+        raise HTTPException(status_code=403, detail="Invalid invite code")
+
     if role == "field":
         if not _field_team_exists(settings, team_id):
             raise HTTPException(status_code=400, detail="Unknown field team ID")
-    else:
-        expected_code = (
-            settings.INVITE_CODE_RT if role == "retention" else settings.INVITE_CODE_MG
-        )
-        if not expected_code or not body.invite_code or not hmac.compare_digest(
-            body.invite_code, expected_code
-        ):
-            raise HTTPException(status_code=403, detail="Invalid invite code")
 
     try:
         password_hash = hash_password(body.password)
@@ -134,6 +139,13 @@ def signup(
         access_token=create_access_token(team_id, role, settings),
         user=UserResponse(team_id=team_id, name=name, role=role),
     )
+
+
+@router.get("/config")
+def auth_config(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> dict[str, bool]:
+    return {"signup_enabled": settings.SIGNUP_ENABLED}
 
 
 @router.post("/login", response_model=AuthResponse)

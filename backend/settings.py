@@ -18,8 +18,10 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///data/backend/app.db"
     JWT_SECRET: SecretStr
     JWT_EXPIRE_MINUTES: int = Field(default=480, gt=0)
-    INVITE_CODE_RT: str = ""
-    INVITE_CODE_MG: str = ""
+    INVITE_CODE_FT: SecretStr = SecretStr("")
+    INVITE_CODE_RT: SecretStr = SecretStr("")
+    INVITE_CODE_MG: SecretStr = SecretStr("")
+    SIGNUP_ENABLED: bool = True
     CORS_ORIGINS: str = ""
     LOCKOUT_ATTEMPTS: int = Field(default=5, gt=0)
     LOCKOUT_MINUTES: int = Field(default=15, gt=0)

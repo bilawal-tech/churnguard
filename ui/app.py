@@ -106,9 +106,14 @@ def _accept_auth(response: dict[str, Any]) -> None:
 def _login_view() -> None:
     st.title("ChurnGuard", icon=":material/cell_tower:")
     st.caption(f"Telecom churn and tower early-warning dashboard · API {API_BASE_URL}")
-    login_tab, signup_tab = st.tabs(["Login", "Sign up"])
+    try:
+        show_signup = api_client.signup_enabled()
+    except api_client.APIError:
+        show_signup = False
 
-    with login_tab:
+    tabs = st.tabs(["Login", "Sign up"] if show_signup else ["Login"])
+
+    with tabs[0]:
         with st.form("login_form"):
             team_id = st.text_input("Team ID", max_chars=32)
             password = st.text_input("Password", type="password")
@@ -119,22 +124,21 @@ def _login_view() -> None:
             except api_client.APIError as exc:
                 st.error(str(exc))
 
-    with signup_tab:
-        team_id = st.text_input("Team ID", max_chars=32, key="signup_team_id")
-        with st.form("signup_form"):
-            name = st.text_input("Name", max_chars=120)
-            password = st.text_input("Password", type="password", key="signup_password")
-            invite_code = None
-            if team_id.strip().upper().startswith(("RT", "MG")):
+    if show_signup:
+        with tabs[1]:
+            team_id = st.text_input("Team ID", max_chars=32, key="signup_team_id")
+            with st.form("signup_form"):
+                name = st.text_input("Name", max_chars=120)
+                password = st.text_input("Password", type="password", key="signup_password")
                 invite_code = st.text_input("Invite code", type="password")
-            submitted = st.form_submit_button("Create account", type="primary")
-        if submitted:
-            try:
-                _accept_auth(
-                    api_client.signup(name, team_id.strip().upper(), password, invite_code)
-                )
-            except api_client.APIError as exc:
-                st.error(str(exc))
+                submitted = st.form_submit_button("Create account", type="primary")
+            if submitted:
+                try:
+                    _accept_auth(
+                        api_client.signup(name, team_id.strip().upper(), password, invite_code)
+                    )
+                except api_client.APIError as exc:
+                    st.error(str(exc))
 
 
 def _sidebar() -> None:
@@ -147,8 +151,7 @@ def _sidebar() -> None:
         if freshness_caption is not None:
             st.caption(freshness_caption)
         if st.button("Logout", icon=":material/logout:", width="stretch"):
-            for key in SESSION_KEYS:
-                st.session_state[key] = None
+            api_client._clear_session()
             st.rerun()
 
 
@@ -253,7 +256,17 @@ def _navigation() -> None:
 
 # ------------------------------------------------------------------ run
 if not st.session_state["token"]:
-    _login_view()
+    st.navigation(
+        [
+            st.Page(
+                _login_view,
+                title="Login",
+                url_path="",
+                default=True,
+            )
+        ],
+        position="hidden",
+    ).run()
     st.stop()
 
 # Token ko har click par backend se verify nahi karte (slow tha): 5 minute mein ek baar.

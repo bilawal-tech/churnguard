@@ -8,6 +8,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from backend.main import create_app
@@ -96,6 +97,7 @@ def client(tmp_path):
         _env_file=None,
         DATABASE_URL="sqlite://",
         JWT_SECRET="test-secret-for-signing-long-enough-for-32-bytes",
+        INVITE_CODE_FT="field-code",
         INVITE_CODE_RT="retention-code",
         INVITE_CODE_MG="management-code",
         UI_DATA_DIR=ui_dir,
@@ -110,7 +112,7 @@ def _signup(
     client: TestClient,
     team_id: str,
     password: str = "Strongpass1",
-    invite_code: str | None = None,
+    invite_code: str | None = "field-code",
 ):
     return client.post(
         "/api/auth/signup",
@@ -159,10 +161,52 @@ def test_signup_valid_invalid_duplicate_and_weak_password(client: TestClient):
     assert _signup(client, "FT0202", password="allletters").status_code == 400
 
 
+def test_field_signup_requires_invite_code_before_team_lookup(client: TestClient):
+    assert _signup(client, "FT0101", invite_code=None).status_code == 403
+    assert _signup(client, "FT0101", invite_code="wrong").status_code == 403
+    assert _signup(client, "FT0101", invite_code="field-code").status_code == 201
+
+    unknown_team = _signup(client, "FT9999", invite_code="field-code")
+    assert unknown_team.status_code == 400
+    assert unknown_team.json()["detail"] == "Unknown field team ID"
+
+    client.app.state.settings = client.app.state.settings.model_copy(
+        update={"INVITE_CODE_FT": SecretStr("")}
+    )
+    assert _signup(client, "FT0202", invite_code="field-code").status_code == 403
+
+
 def test_invite_codes_and_password_policy(client: TestClient):
     assert _signup(client, "RT01", invite_code="wrong").status_code == 403
     assert _signup(client, "RT01", invite_code="retention-code").status_code == 201
     assert _signup(client, "MG01", invite_code="management-code").status_code == 201
+
+
+def test_signup_can_be_disabled_for_all_roles(client: TestClient):
+    client.app.state.settings = client.app.state.settings.model_copy(
+        update={"SIGNUP_ENABLED": False}
+    )
+    for team_id, invite_code in (
+        ("FT0101", "field-code"),
+        ("RT01", "retention-code"),
+        ("MG01", "management-code"),
+    ):
+        response = _signup(client, team_id, invite_code=invite_code)
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Sign up is disabled"
+
+
+def test_auth_config_exposes_only_signup_enabled(client: TestClient):
+    response = client.get("/api/auth/config")
+    assert response.status_code == 200
+    assert response.json() == {"signup_enabled": True}
+
+    client.app.state.settings = client.app.state.settings.model_copy(
+        update={"SIGNUP_ENABLED": False}
+    )
+    response = client.get("/api/auth/config")
+    assert response.status_code == 200
+    assert response.json() == {"signup_enabled": False}
 
 
 def test_login_wrong_credentials_and_lockout(client: TestClient):

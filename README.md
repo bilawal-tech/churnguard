@@ -837,8 +837,9 @@ The profile shares, persona tables and usage constants live in code (`simulator/
 - **FT (field team):** can see only their own team's alerts and can Acknowledge or Resolve them.
 - **RT (retention):** can access customers, churn, offers and towers.
 - **MG (management):** can access all pages, including Teams.
-- **Signup:** an FT `team_id` must exist in `data/silver/dim_field_team`; RT and MG signups require the invite codes configured in `.env`.
+- **Signup:** FT, RT and MG signups all require the matching invite code configured in `.env`; an FT `team_id` must also exist in `data/silver/dim_field_team`. Set `SIGNUP_ENABLED=false` in `.env` to disable signups for all roles.
 - **Secrets:** `JWT_SECRET`, invite codes and `DEMO_PASSWORD` belong in `.env`. `.env` is not committed; use `.env.example` as the template. Do not put real passwords or invite codes in this README.
+- **Logout:** logout is client-side; the JWT remains valid until it expires.
 
 ## Known limitations
 
