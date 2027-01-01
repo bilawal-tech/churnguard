@@ -35,7 +35,13 @@ from ui.views import (
 VERIFY_EVERY_SECONDS = 300  # token ko backend se 5 minute mein ek baar check karo
 SESSION_KEYS = ("token", "team_id", "role", "name", "verified_at")
 
-st.set_page_config(page_title="ChurnGuard", page_icon=":material/cell_tower:", layout="wide")
+logged_out = not st.session_state.get("token")
+st.set_page_config(
+    page_title="ChurnGuard",
+    page_icon=":material/cell_tower:",
+    layout="wide",
+    initial_sidebar_state="collapsed" if logged_out else "auto",
+)
 if st.context.theme.type == "dark":
     popup_background = DARK_POPUP
     popup_border = DARK_BORDER
@@ -43,9 +49,23 @@ else:
     popup_background = LIGHT_POPUP
     popup_border = LIGHT_BORDER
 
+hidden_sidebar_css = (
+    """
+    [data-testid="stSidebar"],
+    [data-testid="stSidebarCollapseButton"],
+    [data-testid="stExpandSidebarButton"],
+    [data-testid="stSidebarNav"] {
+        display: none !important;
+    }
+    """
+    if logged_out
+    else ""
+)
+
 st.markdown(
     f"""
     <style>
+    {hidden_sidebar_css}
     .stMainBlockContainer {{ padding-top: 1.5rem; }}
     [data-testid="stMetric"] {{
         box-sizing: border-box;
@@ -255,7 +275,7 @@ def _navigation() -> None:
 
 
 # ------------------------------------------------------------------ run
-if not st.session_state["token"]:
+if logged_out:
     st.navigation(
         [
             st.Page(

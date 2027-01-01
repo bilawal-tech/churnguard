@@ -376,9 +376,21 @@ def test_logged_out_app_registers_only_hidden_login_page(monkeypatch):
 
     monkeypatch.setattr(api_client, "signup_enabled", lambda: False)
     original_navigation = st.navigation
+    original_markdown = st.markdown
+    original_set_page_config = st.set_page_config
     navigation_calls = []
+    markdown_calls = []
+    page_config_calls = []
     tab_calls = []
     original_tabs = st.tabs
+
+    def capture_markdown(body, *args, **kwargs):
+        markdown_calls.append(str(body))
+        return original_markdown(body, *args, **kwargs)
+
+    def capture_page_config(*args, **kwargs):
+        page_config_calls.append(kwargs.copy())
+        return original_set_page_config(*args, **kwargs)
 
     def capture_tabs(labels):
         tab_calls.append(list(labels))
@@ -389,6 +401,8 @@ def test_logged_out_app_registers_only_hidden_login_page(monkeypatch):
         return original_navigation(pages, position=position, **kwargs)
 
     monkeypatch.setattr(st, "navigation", capture_navigation)
+    monkeypatch.setattr(st, "markdown", capture_markdown)
+    monkeypatch.setattr(st, "set_page_config", capture_page_config)
     monkeypatch.setattr(st, "tabs", capture_tabs)
 
     app = AppTest.from_file(str(APP_PATH))
@@ -403,6 +417,16 @@ def test_logged_out_app_registers_only_hidden_login_page(monkeypatch):
     assert pages[0].url_path == ""
     assert app.title[0].value == "ChurnGuard"
     assert tab_calls == [["Login"]]
+    assert page_config_calls[0]["initial_sidebar_state"] == "collapsed"
+    assert all(
+        f'[data-testid="{test_id}"]' in markdown_calls[0]
+        for test_id in (
+            "stSidebar",
+            "stSidebarCollapseButton",
+            "stExpandSidebarButton",
+            "stSidebarNav",
+        )
+    )
 
 
 def test_logout_clears_auth_navigation_and_widget_state(monkeypatch):
@@ -451,7 +475,19 @@ def test_retention_navigation_does_not_register_teams(monkeypatch):
     from ui import data
 
     monkeypatch.setattr(data, "data_as_of_caption", lambda: None)
+    original_markdown = st.markdown
+    original_set_page_config = st.set_page_config
     registered_pages = []
+    markdown_calls = []
+    page_config_calls = []
+
+    def capture_markdown(body, *args, **kwargs):
+        markdown_calls.append(str(body))
+        return original_markdown(body, *args, **kwargs)
+
+    def capture_page_config(*args, **kwargs):
+        page_config_calls.append(kwargs.copy())
+        return original_set_page_config(*args, **kwargs)
 
     class NavigationStub:
         def run(self):
@@ -466,6 +502,8 @@ def test_retention_navigation_does_not_register_teams(monkeypatch):
         return NavigationStub()
 
     monkeypatch.setattr(st, "navigation", capture_navigation)
+    monkeypatch.setattr(st, "markdown", capture_markdown)
+    monkeypatch.setattr(st, "set_page_config", capture_page_config)
 
     app = AppTest.from_file(str(APP_PATH))
     app.context = {"theme": "light"}
@@ -478,3 +516,13 @@ def test_retention_navigation_does_not_register_teams(monkeypatch):
 
     assert not app.exception
     assert "Teams" not in {page.title for page in registered_pages}
+    assert page_config_calls[0]["initial_sidebar_state"] == "auto"
+    assert all(
+        f'[data-testid="{test_id}"]' not in markdown_calls[0]
+        for test_id in (
+            "stSidebar",
+            "stSidebarCollapseButton",
+            "stExpandSidebarButton",
+            "stSidebarNav",
+        )
+    )
