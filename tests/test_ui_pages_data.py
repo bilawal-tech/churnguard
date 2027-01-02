@@ -10,8 +10,27 @@ from ui.data import (
     filter_towers,
     load_parquet,
 )
+from ui.settings import LOW, LOW_ALERT, STATUS_COLORS as SETTINGS_STATUS_COLORS
+from ui.views._components import BADGE_ICONS
 from ui.views.alerts import alert_kpi_values
-from ui.views.towers import tower_kpi_values
+from ui.views.overview import (
+    SEVERITY_COLORS,
+    STATUS_COLORS as OVERVIEW_STATUS_COLORS,
+)
+from ui.views.towers import STATUS_COLORS as TOWER_STATUS_COLORS, tower_kpi_values
+
+
+def test_tower_status_colors_are_distinct_and_severity_low_stays_green():
+    tower_statuses = ("WORKING", "ALERT_LOW", "ALERT_MEDIUM", "ALERT_HIGH", "DOWN")
+    for colors in (
+        SETTINGS_STATUS_COLORS,
+        TOWER_STATUS_COLORS,
+        OVERVIEW_STATUS_COLORS,
+    ):
+        assert colors["ALERT_LOW"] == LOW_ALERT
+        assert len({colors[status] for status in tower_statuses}) == len(tower_statuses)
+    assert SEVERITY_COLORS["LOW"] == LOW
+    assert BADGE_ICONS["ALERT_LOW"] == "\U0001F7E1"
 
 
 def test_tower_filters_apply_city_zone_and_status():

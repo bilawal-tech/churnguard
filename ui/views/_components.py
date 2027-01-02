@@ -33,6 +33,7 @@ def style_plotly_figure(figure: go.Figure) -> None:
 _RED = "\U0001F534"
 _AMBER = "\U0001F7E0"
 _GREEN = "\U0001F7E2"
+_YELLOW = "\U0001F7E1"
 _BLACK = "\u26AB"
 _WHITE = "\u26AA"
 
@@ -52,7 +53,7 @@ BADGE_ICONS = {
     "ACTIVE": _GREEN,
     "WORKING": _GREEN,
     "RESOLVED": _GREEN,
-    "ALERT_LOW": _GREEN,
+    "ALERT_LOW": _YELLOW,
     "DOWN": _BLACK,
     "NOT_SCORED": _WHITE,
 }

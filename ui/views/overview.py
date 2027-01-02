@@ -8,7 +8,7 @@ import streamlit as st
 
 from ui import api_client
 from ui.data import aggregate_tower_status_counts, load_parquet, team_summary
-from ui.settings import AMBER, BOTTLE, GREEN, NEUTRAL, RED
+from ui.settings import AMBER, BOTTLE, GREEN, LOW_ALERT, NEUTRAL, RED
 from ui.views._components import (
     format_count,
     format_percent,
@@ -22,7 +22,7 @@ ALERT_CACHE_SECONDS = 30
 SEVERITY_COLORS = {"HIGH": RED, "MEDIUM": AMBER, "LOW": GREEN}
 STATUS_COLORS = {
     "WORKING": GREEN,
-    "ALERT_LOW": GREEN,
+    "ALERT_LOW": LOW_ALERT,
     "ALERT_MEDIUM": AMBER,
     "ALERT_HIGH": RED,
     "DOWN": NEUTRAL,

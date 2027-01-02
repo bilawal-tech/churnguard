@@ -5,6 +5,7 @@ import plotly.express as px
 import streamlit as st
 
 from ui.data import aggregate_tower_status_counts, filter_towers, load_parquet
+from ui.settings import AMBER, GREEN, LOW_ALERT, RED
 from ui.views._components import (
     choice_control,
     format_count,
@@ -15,10 +16,10 @@ from ui.views._components import (
 
 NO_DATA = "Data not available yet"
 STATUS_COLORS = {
-    "WORKING": "#2e8b57",
-    "ALERT_LOW": "#7bb661",
-    "ALERT_MEDIUM": "#e08e0b",
-    "ALERT_HIGH": "#c0392b",
+    "WORKING": GREEN,
+    "ALERT_LOW": LOW_ALERT,
+    "ALERT_MEDIUM": AMBER,
+    "ALERT_HIGH": RED,
     "DOWN": "#555f69",
 }
 ALERT_STATUSES = ("ALERT_LOW", "ALERT_MEDIUM", "ALERT_HIGH")
