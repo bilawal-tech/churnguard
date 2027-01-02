@@ -209,10 +209,11 @@ def _render_report(tower_id: str) -> None:
         ("Hours down", ("outage_hours", "outage_hours_24h"), "{:,.1f} h"),
         ("Customers affected", ("affected_customers_24h", "affected_customers"), "{:,.0f}"),
     )
-    columns = st.columns(len(metrics))
-    for column, (label, names, pattern) in zip(columns, metrics):
+    values: dict[str, str] = {}
+    for label, names, pattern in metrics:
         value = _pick(row, names)
-        column.metric(label, "N/A" if value is None else pattern.format(float(value)), border=True)
+        values[label] = "N/A" if value is None else pattern.format(float(value))
+    render_kpis(values)
     st.caption("Last 24 hours for this tower.")
 
 

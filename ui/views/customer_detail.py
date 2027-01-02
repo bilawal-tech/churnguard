@@ -12,6 +12,7 @@ from ui.views._components import (
     display_text,
     format_count,
     format_percent,
+    render_kpis,
     render_table,
     style_plotly_figure,
 )
@@ -67,27 +68,34 @@ def _render_profile(customer: pd.Series, journey_row: pd.Series | None) -> None:
     st.info(_sentence(customer, journey_row))
     zone = str(customer.get("zone", "NOT_SCORED"))
     with st.container(border=True):
-        top = st.columns(4)
-        top[0].metric("City", display_text(customer.get("city")), border=True)
-        top[1].metric("Segment", display_text(customer.get("segment")), border=True)
-        top[2].metric("ARPU band", display_text(customer.get("arpu_band")), border=True)
-        top[3].metric("Device", display_text(customer.get("device_type")), border=True)
-        bottom = st.columns(4)
-        bottom[0].metric("Signed up", _date_text(customer.get("signup_date")), border=True)
-        bottom[1].metric("Status", display_text(customer.get("current_status")), border=True)
-        bottom[2].metric("Zone", _zone_text(zone), border=True)
-        bottom[3].metric(
-            "Churn probability", format_percent(customer.get("churn_probability")), border=True
+        render_kpis(
+            {
+                "City": display_text(customer.get("city")),
+                "Segment": display_text(customer.get("segment")),
+                "ARPU band": display_text(customer.get("arpu_band")),
+                "Device": display_text(customer.get("device_type")),
+            }
+        )
+        render_kpis(
+            {
+                "Signed up": _date_text(customer.get("signup_date")),
+                "Status": display_text(customer.get("current_status")),
+                "Zone": _zone_text(zone),
+                "Churn probability": format_percent(customer.get("churn_probability")),
+            }
         )
 
     st.subheader("Journey")
     if journey_row is None:
         st.info(NO_DATA)
         return
-    columns = st.columns(3)
-    columns[0].metric("Times suspended", format_count(journey_row.get("times_suspended")), border=True)
-    columns[1].metric("Times came back", format_count(journey_row.get("times_reactivated")), border=True)
-    columns[2].metric("Churned on", _date_text(journey_row.get("churned_date")), border=True)
+    render_kpis(
+        {
+            "Times suspended": format_count(journey_row.get("times_suspended")),
+            "Times came back": format_count(journey_row.get("times_reactivated")),
+            "Churned on": _date_text(journey_row.get("churned_date")),
+        }
+    )
 
 
 def _render_activity(customer_id: str) -> None:

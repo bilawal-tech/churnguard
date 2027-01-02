@@ -28,6 +28,11 @@ PAGE_CAPTIONS = {
     "teams": "Field-team alert workload and activity.",
 }
 
+METRIC_MARKDOWN_SELECTORS = (
+    '[data-testid="stMetricLabel"] [data-testid="stMarkdownContainer"]',
+    '[data-testid="stMetricValue"] [data-testid="stMarkdownContainer"]',
+)
+
 
 def _render_fixtures():
     ranked = pd.DataFrame(
@@ -346,6 +351,29 @@ def _patch_page(monkeypatch, page_name, ranked, alert_rows, frames):
         )
 
 
+def test_render_kpis_limits_rows_to_three(monkeypatch):
+    from ui.views._components import render_kpis
+
+    row_sizes = []
+
+    class MetricColumn:
+        def metric(self, label, value, *, border):
+            return None
+
+    def capture_columns(count):
+        row_sizes.append(count)
+        return [MetricColumn() for _ in range(count)]
+
+    monkeypatch.setattr(st, "columns", capture_columns)
+
+    render_kpis({f"Metric {index}": str(index) for index in range(7)})
+    assert row_sizes == [3, 3, 1]
+
+    row_sizes.clear()
+    render_kpis({"First": "1", "Second": "2"})
+    assert row_sizes == [2]
+
+
 @pytest.mark.parametrize("page_name", PAGE_NAMES)
 def test_page_render_has_no_exceptions(monkeypatch, page_name):
     ranked, alert_rows, frames = _render_fixtures()
@@ -427,6 +455,13 @@ def test_logged_out_app_registers_only_hidden_login_page(monkeypatch):
             "stSidebarNav",
         )
     )
+    for selector in METRIC_MARKDOWN_SELECTORS:
+        assert selector in markdown_calls[0]
+    assert "white-space: normal;" in markdown_calls[0]
+    assert "text-overflow: clip;" in markdown_calls[0]
+    assert "overflow-wrap: anywhere;" in markdown_calls[0]
+    assert "text-overflow: ellipsis" not in markdown_calls[0]
+    assert "white-space: nowrap" not in markdown_calls[0]
 
 
 def test_logout_clears_auth_navigation_and_widget_state(monkeypatch):

@@ -74,14 +74,18 @@ st.markdown(
         padding: 0.75rem 1rem;
         background-color: var(--secondary-background-color);
     }}
-    [data-testid="stMetricLabel"] p {{
+    [data-testid="stMetricLabel"] [data-testid="stMarkdownContainer"],
+    [data-testid="stMetricLabel"] [data-testid="stMarkdownContainer"] p,
+    [data-testid="stMetricValue"] [data-testid="stMarkdownContainer"],
+    [data-testid="stMetricValue"] [data-testid="stMarkdownContainer"] p {{
         white-space: normal;
+        text-overflow: clip;
         overflow-wrap: anywhere;
+        overflow: visible;
         line-height: 1.2;
     }}
     [data-testid="stMetricValue"] {{
         font-size: clamp(1.25rem, 2.2vw, 2rem);
-        overflow-wrap: anywhere;
     }}
     [data-testid="stPlotlyChart"],
     [data-testid="stDataFrame"],

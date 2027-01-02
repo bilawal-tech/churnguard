@@ -61,8 +61,11 @@ BADGE_ICONS = {
 def render_kpis(values: Mapping[str, str]) -> None:
     if not values:
         return
-    for column, (label, value) in zip(st.columns(len(values)), values.items()):
-        column.metric(label, value, border=True)
+    items = list(values.items())
+    for start in range(0, len(items), 3):
+        row = items[start : start + 3]
+        for column, (label, value) in zip(st.columns(len(row)), row):
+            column.metric(label, value, border=True)
 
 
 def choice_control(label: str, options: Sequence[str], key: str) -> str:
