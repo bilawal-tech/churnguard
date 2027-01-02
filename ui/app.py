@@ -14,7 +14,6 @@ if str(ROOT) not in sys.path:
 from ui import api_client
 from ui.data import data_as_of_caption
 from ui.settings import (
-    API_BASE_URL,
     DARK_BORDER,
     DARK_POPUP,
     LIGHT_BORDER,
@@ -129,7 +128,7 @@ def _accept_auth(response: dict[str, Any]) -> None:
 
 def _login_view() -> None:
     st.title("ChurnGuard", icon=":material/cell_tower:")
-    st.caption(f"Telecom churn and tower early-warning dashboard · API {API_BASE_URL}")
+    st.caption("Telecom churn and tower early-warning dashboard")
     try:
         show_signup = api_client.signup_enabled()
     except api_client.APIError:

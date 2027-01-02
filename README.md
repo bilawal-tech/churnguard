@@ -720,6 +720,10 @@ Start the API in Windows PowerShell (terminal 1):
 uvicorn backend.main:app --reload
 ```
 
+The UI reads the API server address from `API_BASE_URL`. When it is unset, the
+UI uses the local-development default. For a deployment, set `API_BASE_URL` to
+the API server URL in the UI process environment.
+
 Start Streamlit in Windows PowerShell (terminal 2):
 
 ```powershell

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import httpx
 import streamlit as st
 
 from ui.settings import API_BASE_URL
+
+logger = logging.getLogger("churnguard.ui")
 
 CONNECT_TIMEOUT = 3.0
 READ_TIMEOUT = 10.0
@@ -69,13 +72,14 @@ def _request(
     try:
         response = _client().request(method, path, json=payload, headers=headers)
     except httpx.ConnectError as exc:
+        logger.exception("Could not connect to ChurnGuard API at %s", API_BASE_URL)
         raise APIError(
-            f"Cannot reach the ChurnGuard backend at {API_BASE_URL}. "
-            "Start it with: uvicorn backend.main:app --reload"
+            "Cannot reach the ChurnGuard server. Please try again in a moment."
         ) from exc
     except httpx.RequestError as exc:
+        logger.exception("ChurnGuard API request to %s failed", API_BASE_URL)
         raise APIError(
-            f"The ChurnGuard API at {API_BASE_URL} did not answer in time."
+            "The ChurnGuard server did not answer in time."
         ) from exc
 
     if response.status_code == 401 and authenticated:

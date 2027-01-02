@@ -458,6 +458,8 @@ def test_logged_out_app_registers_only_hidden_login_page(monkeypatch):
     assert [page.title for page in pages] == ["Login"]
     assert pages[0].url_path == ""
     assert app.title[0].value == "ChurnGuard"
+    assert app.caption[0].value == "Telecom churn and tower early-warning dashboard"
+    assert "127.0.0.1" not in app.caption[0].value
     assert tab_calls == [["Login"]]
     assert page_config_calls[0]["initial_sidebar_state"] == "collapsed"
     assert all(
