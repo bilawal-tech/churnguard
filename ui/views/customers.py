@@ -13,10 +13,12 @@ from ui.data import (
 from ui.views._components import (
     choice_control,
     format_count,
+    format_percent,
     render_kpis,
     render_table,
     style_plotly_figure,
 )
+from ui.zones import zone_probability_summary
 
 NO_DATA = "Data not available yet"
 ZONE_OPTIONS = ("All", "RED", "AMBER", "GREEN", "SUSPENDED", "CHURNED", "NOT_SCORED")
@@ -67,7 +69,7 @@ def _render_overview(ranked: pd.DataFrame, journey: pd.DataFrame) -> None:
         "Came back means suspended earlier and then returned."
     )
 
-    with st.expander("What do the zones mean?"):
+    with st.expander("How are risk zones decided?"):
         score_as_of = (
             score_as_of_text(ranked["score_as_of"].dropna().iloc[0])
             if "score_as_of" in ranked.columns
@@ -75,9 +77,21 @@ def _render_overview(ranked: pd.DataFrame, journey: pd.DataFrame) -> None:
             else "score date unavailable"
         )
         st.write(
-            "Zones rank the **active** customers by churn risk. **RED** is the riskiest "
-            "10%, **AMBER** the next 20% and **GREEN** the rest. Customers who joined "
-            f"after the scoring date ({score_as_of}) are **NOT_SCORED**."
+            "Zones rank scored active customers by churn probability: the top 10% are "
+            "RED, the next 20% are AMBER, and the rest are GREEN. These are relative "
+            "groups, not fixed probability bands, so RED can still start at a low "
+            "probability when average risk is low (for example, around 10%)."
+        )
+        probability_summary = zone_probability_summary(ranked)
+        if probability_summary is not None:
+            red_start, amber_start, active_average = probability_summary
+            st.caption(
+                f"Right now RED starts at about {format_percent(red_start)} and AMBER "
+                f"at about {format_percent(amber_start)}; average active customer: "
+                f"{format_percent(active_average)}."
+            )
+        st.write(
+            f"Customers who joined after the scoring date ({score_as_of}) are **NOT_SCORED**."
         )
 
     summary = load_parquet("customer_city_summary")

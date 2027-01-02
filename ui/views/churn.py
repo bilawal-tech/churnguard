@@ -207,7 +207,10 @@ def _render_quality(metrics: dict[str, Any] | None, numbers: dict[str, Any]) -> 
 
 
 def _render_risk() -> None:
-    st.caption("Zones are rank-based: top 10% of scored active customers is RED, the next 20% AMBER, the rest GREEN.")
+    st.caption(
+        "Zones rank scored active customers by churn probability: the top 10% are "
+        "RED, the next 20% are AMBER, and the rest are GREEN."
+    )
     customers = load_ranked_customers()
     needed = {"current_status", "churn_probability", "zone"}
     if customers.empty or not needed.issubset(customers.columns):

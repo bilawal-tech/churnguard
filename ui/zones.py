@@ -38,3 +38,27 @@ def rank_zone(customers: pd.DataFrame) -> pd.DataFrame:
         )
     result["zone"] = zones
     return result
+
+
+def zone_probability_summary(
+    customers: pd.DataFrame,
+) -> tuple[float, float, float] | None:
+    """Return RED/AMBER probability minima and the scored-active mean."""
+    required = {"current_status", "churn_probability"}
+    if customers.empty or not required.issubset(customers.columns):
+        return None
+
+    ranked = rank_zone(customers)
+    status = customers["current_status"].astype("string").str.upper().fillna("")
+    probability = pd.to_numeric(customers["churn_probability"], errors="coerce")
+    active_scored = status.eq("ACTIVE") & probability.notna()
+    red = probability.loc[active_scored & ranked["zone"].eq("RED")]
+    amber = probability.loc[active_scored & ranked["zone"].eq("AMBER")]
+    if red.empty or amber.empty:
+        return None
+
+    return (
+        float(red.min()),
+        float(amber.min()),
+        float(probability.loc[active_scored].mean()),
+    )

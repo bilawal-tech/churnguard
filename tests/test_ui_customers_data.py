@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from ui.data import (
     filter_city,
@@ -8,6 +9,7 @@ from ui.data import (
     rank_zone,
     team_summary,
 )
+from ui.zones import zone_probability_summary
 
 
 def test_rank_zone_uses_scored_active_customer_percentiles():
@@ -55,6 +57,22 @@ def test_rank_zone_uses_scored_active_customer_percentiles():
         "CHURNED",
         "NOT_SCORED",
     ]
+
+
+def test_zone_probability_summary_uses_zone_minima_and_active_mean():
+    customers = pd.DataFrame(
+        [
+            {"current_status": "ACTIVE", "churn_probability": 0.99 - i / 100}
+            for i in range(20)
+        ]
+        + [
+            {"current_status": "SUSPENDED", "churn_probability": 0.999},
+            {"current_status": "ACTIVE", "churn_probability": None},
+        ]
+    )
+
+    assert zone_probability_summary(customers) == pytest.approx((0.98, 0.94, 0.895))
+    assert zone_probability_summary(pd.DataFrame()) is None
 
 
 def test_customer_filters_use_recalculated_zone_and_city():

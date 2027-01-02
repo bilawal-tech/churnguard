@@ -397,6 +397,20 @@ render()
     if page_name == "customers":
         assert any("2026-09-27" in element.value for element in app.markdown)
         assert any("NOT_SCORED" in element.value for element in app.markdown)
+        assert any(
+            "Zones rank scored active customers by churn probability" in element.value
+            for element in app.markdown
+        )
+        assert not any(
+            "Right now RED starts at about" in element.value
+            for element in [*app.markdown, *app.caption]
+        )
+    if page_name == "customer_detail":
+        assert sum(
+            "Zone is based on rank among active customers, not a fixed probability."
+            in element.value
+            for element in app.caption
+        ) == 1
 
 
 def test_logged_out_app_registers_only_hidden_login_page(monkeypatch):

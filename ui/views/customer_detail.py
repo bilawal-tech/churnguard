@@ -84,6 +84,14 @@ def _render_profile(customer: pd.Series, journey_row: pd.Series | None) -> None:
                 "Churn probability": format_percent(customer.get("churn_probability")),
             }
         )
+        if str(customer.get("current_status", "")).upper() == "ACTIVE" and zone.upper() in {
+            "RED",
+            "AMBER",
+            "GREEN",
+        }:
+            st.caption(
+                "Zone is based on rank among active customers, not a fixed probability."
+            )
 
     st.subheader("Journey")
     if journey_row is None:
@@ -232,9 +240,3 @@ def render() -> None:
         _render_towers(typed)
     with offer_tab:
         _render_offers(typed)
-    score_as_of = (
-        score_as_of_text(customer.get("score_as_of"))
-        if "score_as_of" in customer
-        else "score date unavailable"
-    )
-    st.caption(f"Zones are rank-based on the {score_as_of} churn scores.")
